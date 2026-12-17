@@ -1,11 +1,21 @@
 import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Pencil, X, RefreshCw, ChevronRight, CalendarPlus, Calendar, ChevronLeft } from 'lucide-react'
+import { Pencil, X, RefreshCw, ChevronRight, CalendarPlus, Calendar, ChevronLeft, Search } from 'lucide-react'
 import { StatusBadge } from '../components/common/StatusBadge'
 import type { LeaveRequest, LeaveType, SubstituteHistory } from '../types'
 import { LEAVE_TYPE_LABEL } from '../types'
 import { useAuth } from '../contexts/AuthContext'
 import { supabase } from '../lib/supabase'
+import { deductedParts, substituteLabel } from '../utils/leave-substitute'
+import {
+  applyFilter, matchStatus, sortRows, activeCount,
+  DEFAULT_FILTER, SORT_LABEL, DEDUCT_LABEL,
+  type LeaveListFilter, type DeductFilter,
+} from '../utils/leave-list-filter'
+import { PERIOD_LABEL, periodRange, rangeText, monthLabel } from '../utils/list-period'
+import {
+  PeriodControl, SortSelect, AdvancedToggle, FilterRow, Segmented, MultiChips, ActiveChips, type ActiveChip,
+} from '../components/common/ListFilter'
 
 // 2026년 대한민국 공휴일 (대체공휴일 포함)
 const HOLIDAYS_2026: Record<string, boolean> = {
@@ -57,7 +67,11 @@ export function LeavePage() {
   const [leaveHistoryModal, setLeaveHistoryModal] = useState(false)
   const [historyDetailMonth, setHistoryDetailMonth] = useState<{ monthKey: string; reqs: LeaveRequest[] } | null>(null)
   const [historyYear, setHistoryYear] = useState(CURRENT_YEAR)
-  const [requestFilter, setRequestFilter] = useState<'all' | 'pending' | 'approved' | 'rejected' | 'cancelled'>('pending')
+  const [requestFilter, setRequestFilter] = useState<'all' | 'pending' | 'approved' | 'rejected' | 'cancelled'>('all')
+  // 신청 내역 목록 필터: 휴가 시작일 기준 연도, 휴가 종류
+  const [listFilter, setListFilter] = useState<LeaveListFilter>(DEFAULT_FILTER)
+  const [showAdvanced, setShowAdvanced] = useState(false)
+  const patchFilter = (p: Partial<LeaveListFilter>) => setListFilter((f) => ({ ...f, ...p }))
   const [detailReq, setDetailReq] = useState<LeaveRequest | null>(null)
   const [adminApproved, setAdminApproved] = useState<{ at: string | null }>({ at: null })
   const [managerApproved, setManagerApproved] = useState<{ at: string | null }>({ at: null })
@@ -211,6 +225,25 @@ export function LeavePage() {
     ? Math.max(1, Math.floor((Date.now() - new Date(hireRef).getTime()) / (365.25 * 24 * 3600 * 1000)) + 1)
     : 1
 
+  // 신청 내역 목록: 상세 필터를 먼저 적용하고, 상태 탭 개수도 이 기준으로 센다
+  const baseList = applyFilter(requests, listFilter)
+  const baseApproved = baseList.filter((r) => r.status === 'approved')
+  const baseApprovedDays = baseApproved.reduce((s, r) => s + Number(r.days), 0)
+  const baseSubstituteDays = baseApproved.reduce((s, r) => s + deductedParts(r).substitute, 0)
+  const filterCount = activeCount(listFilter)
+  // 적용 중인 조건을 칩으로 보여주고, 칩마다 그 조건만 풀 수 있게 한다
+  const activeChips: ActiveChip[] = []
+  if (listFilter.period !== DEFAULT_FILTER.period) {
+    const label = listFilter.period === 'custom' ? rangeText(periodRange(listFilter))
+      : listFilter.period === 'month' && listFilter.month ? monthLabel(listFilter.month)
+      : PERIOD_LABEL[listFilter.period]
+    activeChips.push({ key: 'period', label, clear: () => patchFilter({ period: DEFAULT_FILTER.period, from: '', to: '' }) })
+  }
+  if (listFilter.basis !== DEFAULT_FILTER.basis) activeChips.push({ key: 'basis', label: '신청일 기준', clear: () => patchFilter({ basis: 'leave' }) })
+  listFilter.types.forEach((t) => activeChips.push({ key: `type-${t}`, label: LEAVE_TYPE_LABEL[t], clear: () => patchFilter({ types: listFilter.types.filter((x) => x !== t) }) }))
+  if (listFilter.deduct !== 'all') activeChips.push({ key: 'deduct', label: DEDUCT_LABEL[listFilter.deduct], clear: () => patchFilter({ deduct: 'all' }) })
+  if (listFilter.keyword.trim()) activeChips.push({ key: 'kw', label: `"${listFilter.keyword.trim()}"`, clear: () => patchFilter({ keyword: '' }) })
+
   // 연차내역 모달용: 선택 연도의 월별 사용 내역
   const historyRequests = requests.filter(
     (r) => r.status === 'approved' && r.start_date.startsWith(String(historyYear))
@@ -286,13 +319,64 @@ export function LeavePage() {
               </button>
             </div>
           </div>
-          <button
-            onClick={() => setShowCalendar(v => !v)}
-            className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${showCalendar ? 'bg-primary-100 text-primary-700' : 'text-dark-400 bg-dark-50 hover:bg-dark-100 hover:text-dark-600'}`}
-          >
-            <Calendar className="w-3.5 h-3.5" />
-            캘린더
-          </button>
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              onClick={() => setShowCalendar(v => !v)}
+              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${showCalendar ? 'bg-primary-100 text-primary-700' : 'text-dark-400 bg-dark-50 hover:bg-dark-100 hover:text-dark-600'}`}
+            >
+              <Calendar className="w-3.5 h-3.5" />
+              캘린더
+            </button>
+            <PeriodControl value={listFilter} onChange={patchFilter} />
+            <SortSelect value={listFilter.sort} labels={SORT_LABEL} onChange={(sort) => patchFilter({ sort })} />
+            <AdvancedToggle open={showAdvanced} count={filterCount} onClick={() => setShowAdvanced((v) => !v)} />
+          </div>
+
+          {/* 상세 필터 패널 */}
+          {showAdvanced && (
+            <div className="mt-2 p-3 bg-dark-50 rounded-xl space-y-3">
+              <FilterRow label="기준일">
+                <Segmented
+                  value={listFilter.basis}
+                  options={[{ key: 'leave', label: '휴가일' }, { key: 'request', label: '신청일' }]}
+                  onChange={(basis) => patchFilter({ basis })}
+                />
+              </FilterRow>
+              <FilterRow label="종류" hint="여러 개 선택">
+                <MultiChips
+                  value={listFilter.types}
+                  options={(Object.keys(LEAVE_TYPE_LABEL) as LeaveType[]).map((t) => ({ key: t, label: LEAVE_TYPE_LABEL[t] }))}
+                  onChange={(types) => patchFilter({ types })}
+                />
+              </FilterRow>
+              <FilterRow label="차감">
+                <Segmented
+                  value={listFilter.deduct}
+                  options={(Object.keys(DEDUCT_LABEL) as DeductFilter[]).map((k) => ({ key: k, label: DEDUCT_LABEL[k] }))}
+                  onChange={(deduct) => patchFilter({ deduct })}
+                />
+              </FilterRow>
+              <FilterRow label="사유">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-dark-300 absolute left-2 top-1/2 -translate-y-1/2" />
+                  <input type="search" value={listFilter.keyword} placeholder="사유에 들어간 말로 찾기"
+                    onChange={(e) => patchFilter({ keyword: e.target.value })} aria-label="사유 검색"
+                    className="w-full sm:w-56 pl-7 pr-2 py-1 text-xs bg-white border border-dark-200 rounded-lg" />
+                </div>
+              </FilterRow>
+            </div>
+          )}
+
+          {/* 적용 중인 조건 */}
+          <ActiveChips chips={activeChips} onReset={() => setListFilter({ ...DEFAULT_FILTER, sort: listFilter.sort })} />
+
+          <p className="text-[11px] text-dark-400 mt-2">
+            {rangeText(periodRange(listFilter))}
+            {' · '}{baseList.length}건 · 승인된 휴가 <span className="font-semibold text-dark-600">{baseApprovedDays}일</span>
+            {baseSubstituteDays > 0 && (
+              <> (대체휴가 차감 {baseSubstituteDays}일 포함)</>
+            )}
+          </p>
         </div>
 
         {/* 캘린더 */}
@@ -395,9 +479,9 @@ export function LeavePage() {
               { key: 'rejected', label: '반려' },
               { key: 'cancelled', label: '취소' },
             ] as const).map(({ key, label }) => {
-              const count = key === 'all' ? requests.length
-                : key === 'pending' ? requests.filter(r => r.status === 'pending' || r.status === 'manager_approved').length
-                : requests.filter(r => r.status === key).length
+              const count = key === 'all' ? baseList.length
+                : key === 'pending' ? baseList.filter(r => r.status === 'pending' || r.status === 'manager_approved').length
+                : baseList.filter(r => r.status === key).length
               return (
                 <button
                   key={key}
@@ -420,14 +504,18 @@ export function LeavePage() {
           {/* 우측: 리스트 */}
           <div className="flex-1 min-w-0 overflow-hidden">
             {(() => {
-              const filtered = requests
-                .filter(r => requestFilter === 'all' || r.status === requestFilter || (requestFilter === 'pending' && r.status === 'manager_approved'))
-                .sort((a, b) => b.created_at.localeCompare(a.created_at))
+              // 휴가 날짜(시작일) 최신순, 같은 날이면 나중에 신청한 것 먼저
+              const filtered = sortRows(baseList.filter(r => matchStatus(r, requestFilter)), listFilter.sort)
 
               if (filtered.length === 0) {
                 return (
-                  <div className="flex items-center justify-center h-full py-12">
-                    <p className="text-xs text-dark-400">내역이 없습니다</p>
+                  <div className="flex flex-col items-center justify-center gap-2 h-full py-12">
+                    <p className="text-xs text-dark-400">조건에 맞는 내역이 없습니다</p>
+                    {filterCount > 0 && (
+                      <button onClick={() => setListFilter({ ...DEFAULT_FILTER, sort: listFilter.sort })} className="text-xs text-primary-600 hover:underline">
+                        필터 초기화
+                      </button>
+                    )}
                   </div>
                 )
               }
@@ -440,11 +528,16 @@ export function LeavePage() {
                       className="px-3 py-3 flex items-center gap-2 cursor-pointer hover:bg-dark-50 transition-colors"
                       onClick={() => setDetailReq(req)}
                     >
-                      <span className="shrink-0 text-sm font-bold text-dark-300 w-6 text-center">{idx + 1}</span>
+                      <span className="shrink-0 text-sm font-bold text-dark-300 w-4 sm:w-6 text-center">{idx + 1}</span>
                       <div className="self-stretch w-px bg-dark-200 shrink-0 my-1" />
                       {/* 유형 + 사유 */}
                       <div className="flex-1 min-w-0">
-                        <span className="text-xs font-medium text-dark-800">{LEAVE_TYPE_LABEL[req.type]}</span>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-medium text-dark-800 whitespace-nowrap">{LEAVE_TYPE_LABEL[req.type]}</span>
+                          {req.use_substitute && (
+                            <span className="text-[10px] font-semibold text-primary-700 bg-primary-50 px-1.5 py-0.5 rounded whitespace-nowrap">{substituteLabel(req)}</span>
+                          )}
+                        </div>
                         {req.reason && (
                           <p className="text-xs text-dark-400 truncate mt-0.5">{req.reason}</p>
                         )}
@@ -458,16 +551,17 @@ export function LeavePage() {
                           <p className="text-xs text-danger-500 mt-0.5 truncate">취소 반려: {req.cancel_rejection_reason}</p>
                         )}
                       </div>
-                      {/* 일수 + 날짜 */}
-                      <div className="shrink-0 text-right w-24">
+                      {/* 일수·날짜 + 승인 상태: 휴대폰에서는 위아래로, 넓은 화면에서는 나란히 */}
+                      <div className="shrink-0 flex flex-col items-end gap-1 sm:flex-row sm:items-center sm:gap-2">
+                      <div className="text-right sm:w-24">
                         <p className="text-sm font-bold text-dark-800">{req.days}일</p>
-                        <p className="text-[10px] text-dark-400 mt-0.5">
-                          {req.start_date}{req.start_date !== req.end_date ? ` ~ ${req.end_date}` : ''}
+                        <p className="text-[10px] text-dark-400 mt-0.5 whitespace-nowrap">
+                          {req.start_date}{req.start_date !== req.end_date ? ` ~ ${req.end_date.slice(5)}` : ''}
                         </p>
                       </div>
-                      {/* 승인 상태 (대기중만) */}
+                      {/* 승인 상태: 대기중은 인사·대표 단계별로, 나머지는 상태 뱃지 */}
                       {(req.status === 'pending' || req.status === 'manager_approved') ? (
-                        <div className="shrink-0 w-16 text-right">
+                        <div className="sm:w-[72px] text-right">
                           <p className={`text-[10px] leading-relaxed ${req.manager_approved_at ? 'text-success-600 font-semibold' : 'text-dark-300'}`}>
                             인사 {req.manager_approved_at ? '승인' : '미승인'}
                           </p>
@@ -476,8 +570,11 @@ export function LeavePage() {
                           </p>
                         </div>
                       ) : (
-                        <div className="shrink-0 w-16" />
+                        <div className="sm:w-[72px] text-right">
+                          <StatusBadge status={req.status} />
+                        </div>
                       )}
+                      </div>
                       {/* 수정/취소 버튼 */}
                       {(() => {
                         const today = new Date().toISOString().slice(0, 10)
@@ -938,7 +1035,7 @@ export function LeavePage() {
                       {/* 대체휴가 차감 여부 */}
                       {req.use_substitute && (
                         <div className="flex items-center gap-1.5">
-                          <span className="text-xs bg-primary-50 text-primary-700 px-2 py-0.5 rounded-full font-medium">대체휴가 차감</span>
+                          <span className="text-xs bg-primary-50 text-primary-700 px-2 py-0.5 rounded-full font-medium">{substituteLabel(req)}</span>
                         </div>
                       )}
                       {/* 신청일 */}
@@ -1158,3 +1255,4 @@ export function LeavePage() {
     </div>
   )
 }
+
