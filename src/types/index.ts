@@ -112,6 +112,8 @@ export interface LeaveRequest {
   manager_approved_at: string | null
   rejection_reason: string | null
   use_substitute: boolean
+  /** 승인 시 대체휴가에서 차감된 일수 (나머지는 연차). 0 이고 use_substitute 면 예전 기록 = 전부 대체휴가 */
+  substitute_days?: number | null
   created_at: string
   cancel_requested_at?: string | null
   cancel_reason?: string | null

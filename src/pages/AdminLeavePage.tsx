@@ -6,6 +6,7 @@ import { LEAVE_TYPE_LABEL } from '../types'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../contexts/AuthContext'
 import { StatusBadge } from '../components/common/StatusBadge'
+import { splitBySubstitute, deductedParts, substituteLabel } from '../utils/leave-substitute'
 
 const STATUS_LABEL: Record<string, string> = {
   pending: '대기',
@@ -120,19 +121,27 @@ export function AdminLeavePage() {
         .single()
 
       if (bal) {
+        // 대체휴가 우선 차감: 승인 시점의 대체휴가 잔여만큼 먼저 빼고, 나머지는 연차에서 뺀다.
+        // 나눈 결과를 신청서(substitute_days)에 남겨 취소·삭제 때 그대로 되돌린다.
+        const subLeft = Number(bal.substitute_total ?? 0) - Number(bal.substitute_used ?? 0)
+        // '기타'(경조사 등)는 대체휴가를 쓰지 않는다 — 대기 중 수정으로 종류가 바뀐 경우 대비
+        const part = req.use_substitute && req.type !== 'special'
+          ? splitBySubstitute(Number(req.days), subLeft)
+          : { substitute: 0, annual: Number(req.days) }
         if (req.use_substitute) {
           await supabase
-            .from('leave_balances')
-            .update({ substitute_used: Number(bal.substitute_used) + Number(req.days) })
-            .eq('employee_id', req.employee_id)
-            .eq('year', currentYear)
-        } else {
-          await supabase
-            .from('leave_balances')
-            .update({ used_days: Number(bal.used_days) + Number(req.days) })
-            .eq('employee_id', req.employee_id)
-            .eq('year', currentYear)
+            .from('leave_requests')
+            .update({ substitute_days: part.substitute, use_substitute: part.substitute > 0 })
+            .eq('id', id)
         }
+        await supabase
+          .from('leave_balances')
+          .update({
+            substitute_used: Number(bal.substitute_used ?? 0) + part.substitute,
+            used_days: Number(bal.used_days) + part.annual,
+          })
+          .eq('employee_id', req.employee_id)
+          .eq('year', currentYear)
       }
     }
 
@@ -165,33 +174,32 @@ export function AdminLeavePage() {
     setRejectModal({ open: false, id: '', reason: '' })
   }
 
+  // 승인됐던 휴가를 취소·삭제할 때: 차감했던 대체휴가·연차를 각각 되돌린다
+  async function restoreBalance(req: LeaveRequest) {
+    const { data: bal } = await supabase
+      .from('leave_balances')
+      .select('used_days, substitute_used')
+      .eq('employee_id', req.employee_id)
+      .eq('year', currentYear)
+      .single()
+    if (!bal) return
+    const part = deductedParts(req)
+    await supabase
+      .from('leave_balances')
+      .update({
+        substitute_used: Math.max(0, Number(bal.substitute_used ?? 0) - part.substitute),
+        used_days: Math.max(0, Number(bal.used_days) - part.annual),
+      })
+      .eq('employee_id', req.employee_id)
+      .eq('year', currentYear)
+  }
+
   async function confirmDelete() {
     const { id, status, days } = deleteModal
     const req = requests.find((r) => r.id === id)
 
     if (status === 'approved' && req) {
-      const { data: bal } = await supabase
-        .from('leave_balances')
-        .select('used_days, substitute_used')
-        .eq('employee_id', req.employee_id)
-        .eq('year', currentYear)
-        .single()
-
-      if (bal) {
-        if (req.use_substitute) {
-          await supabase
-            .from('leave_balances')
-            .update({ substitute_used: Math.max(0, Number(bal.substitute_used) - Number(days)) })
-            .eq('employee_id', req.employee_id)
-            .eq('year', currentYear)
-        } else {
-          await supabase
-            .from('leave_balances')
-            .update({ used_days: Math.max(0, Number(bal.used_days) - Number(days)) })
-            .eq('employee_id', req.employee_id)
-            .eq('year', currentYear)
-        }
-      }
+      await restoreBalance({ ...req, days })
     }
 
     const { error } = await supabase.from('leave_requests').delete().eq('id', id)
@@ -228,27 +236,7 @@ export function AdminLeavePage() {
 
     // 이미 approved 였던 휴가라면 잔여 연차 복구
     if (req.status === 'approved') {
-      const { data: bal } = await supabase
-        .from('leave_balances')
-        .select('used_days, substitute_used')
-        .eq('employee_id', req.employee_id)
-        .eq('year', currentYear)
-        .single()
-      if (bal) {
-        if (req.use_substitute) {
-          await supabase
-            .from('leave_balances')
-            .update({ substitute_used: Math.max(0, Number(bal.substitute_used) - Number(req.days)) })
-            .eq('employee_id', req.employee_id)
-            .eq('year', currentYear)
-        } else {
-          await supabase
-            .from('leave_balances')
-            .update({ used_days: Math.max(0, Number(bal.used_days) - Number(req.days)) })
-            .eq('employee_id', req.employee_id)
-            .eq('year', currentYear)
-        }
-      }
+      await restoreBalance(req)
     }
 
     await fetchLeaveRequests()
@@ -469,7 +457,7 @@ export function AdminLeavePage() {
                       <>
                         <span className="text-dark-500 font-medium pt-0.5">차감 구분</span>
                         <span>
-                          <span className="text-xs bg-primary-50 text-primary-700 px-2 py-0.5 rounded-full font-medium">대체휴가 차감</span>
+                          <span className="text-xs bg-primary-50 text-primary-700 px-2 py-0.5 rounded-full font-medium">{substituteLabel(req)}</span>
                         </span>
                       </>
                     )}
@@ -664,7 +652,7 @@ export function AdminLeavePage() {
                           <tr>
                             <td className="bg-dark-50 px-3 py-2 text-xs text-dark-500 font-medium">차감 구분</td>
                             <td className="px-3 py-2">
-                              <span className="text-xs bg-primary-50 text-primary-700 px-2 py-0.5 rounded-full font-medium">대체휴가 차감</span>
+                              <span className="text-xs bg-primary-50 text-primary-700 px-2 py-0.5 rounded-full font-medium">{substituteLabel(req)}</span>
                             </td>
                           </tr>
                         )}

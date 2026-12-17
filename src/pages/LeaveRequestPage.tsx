@@ -5,6 +5,7 @@ import type { LeaveType } from '../types'
 import { LEAVE_TYPE_LABEL } from '../types'
 import { useAuth } from '../contexts/AuthContext'
 import { supabase } from '../lib/supabase'
+import { splitBySubstitute } from '../utils/leave-substitute'
 
 
 const LEAVE_TYPES: LeaveType[] = ['annual', 'half_am', 'half_pm', 'special']
@@ -89,9 +90,18 @@ export function LeaveRequestPage() {
         .eq('employee_id', employee!.id)
         .eq('year', currentYear)
         .maybeSingle()
+      // 승인 대기 중인 대체휴가 차감 신청은 아직 substitute_used 에 들어가지 않았으므로
+      // 미리 빼고 남은 대체휴가를 계산한다. (대기 건이 여러 개일 때 중복 차감 방지)
+      const { data: pendingSub } = await supabase
+        .from('leave_requests')
+        .select('days')
+        .eq('employee_id', employee!.id)
+        .eq('use_substitute', true)
+        .in('status', ['pending', 'manager_approved'])
+      const pendingSubDays = (pendingSub ?? []).reduce((s, r) => s + Number(r.days), 0)
       if (data) {
         setRemainingDays(data.remaining_days)
-        setSubstituteRemaining((data.substitute_total ?? 0) - (data.substitute_used ?? 0))
+        setSubstituteRemaining(Math.max(0, (data.substitute_total ?? 0) - (data.substitute_used ?? 0) - pendingSubDays))
       }
     }
     fetchBalance()
@@ -118,7 +128,13 @@ export function LeaveRequestPage() {
     return { calculatedDays: count, dateDetails: details }
   }, [isHalfDay, isOther, otherSubInfo, startDate, endDate])
 
-  const isOverLimit = !isOther && calculatedDays > remainingDays
+  // 대체휴가 우선 차감: 연차·반차는 대체휴가 잔여에서 먼저 빼고, 모자란 만큼만 연차에서 뺀다.
+  // (실제 차감은 승인 시점의 잔여로 다시 나눈다 — 여기 값은 신청 화면 안내용 예상치)
+  const substituteEligible = !isOther
+  const planned = substituteEligible
+    ? splitBySubstitute(calculatedDays, substituteRemaining)
+    : { substitute: 0, annual: calculatedDays }
+  const isOverLimit = !isOther && planned.annual > remainingDays
   const canSubmit = startDate && calculatedDays > 0 && !isOverLimit && (isOther || reason.trim().length > 0)
 
   function handleLeaveTypeChange(type: LeaveType) {
@@ -142,7 +158,9 @@ export function LeaveRequestPage() {
     const finalReason = isOther ? otherSubType + (reason.trim() ? ` / ${reason.trim()}` : '') : reason.trim()
     const finalEnd = isHalfDay ? startDate : (endDate || startDate)
 
-    const useSubstitute = leaveType === 'annual' && substituteRemaining > 0
+    // 대체휴가 잔여가 조금이라도 있으면 '대체휴가 우선' 신청으로 표시한다.
+    // 승인 때 그 시점 잔여만큼만 대체휴가에서 빼고 나머지는 연차에서 뺀다 (AdminLeavePage).
+    const useSubstitute = planned.substitute > 0
 
     const { error } = await supabase.from('leave_requests').insert({
       employee_id: employee?.id ?? '',
@@ -222,11 +240,17 @@ export function LeaveRequestPage() {
           </select>
 
           {/* 대체휴가 우선 사용 안내 */}
-          {leaveType === 'annual' && substituteRemaining > 0 && (
+          {substituteEligible && substituteRemaining > 0 && (
             <div className="mt-3 flex items-start gap-2 bg-primary-50 border border-primary-100 rounded-xl px-3 py-2.5">
               <span className="text-primary-500 mt-0.5">ℹ</span>
               <p className="text-xs text-primary-700">
-                대체휴가 잔여 <span className="font-bold">{substituteRemaining}일</span>이 있어 잔여 연차가 아닌 대체휴가에서 먼저 차감됩니다.
+                {calculatedDays === 0 ? (
+                  <>대체휴가 잔여 <span className="font-bold">{substituteRemaining}일</span>이 있어 연차보다 먼저 차감됩니다.</>
+                ) : planned.annual === 0 ? (
+                  <>이번 신청 <span className="font-bold">{calculatedDays}일</span>은 모두 대체휴가에서 차감됩니다. (대체휴가 잔여 {substituteRemaining}일)</>
+                ) : (
+                  <>이번 신청 {calculatedDays}일 중 <span className="font-bold">대체휴가 {planned.substitute}일</span>을 먼저 쓰고, 나머지 <span className="font-bold">연차 {planned.annual}일</span>이 차감됩니다.</>
+                )}
               </p>
             </div>
           )}
@@ -334,7 +358,9 @@ export function LeaveRequestPage() {
             <div className="flex items-center gap-2 bg-primary-50 border border-primary-200 rounded-xl px-3 py-2">
               <AlertTriangle className="w-4 h-4 text-primary-500 shrink-0" />
               <p className="text-xs text-primary-700">
-                잔여 연차({remainingDays}일)를 초과합니다. 신청 일수를 줄여주세요.
+                {planned.substitute > 0
+                  ? `대체휴가(${planned.substitute}일)를 쓰고도 잔여 연차(${remainingDays}일)를 초과합니다. 신청 일수를 줄여주세요.`
+                  : `잔여 연차(${remainingDays}일)를 초과합니다. 신청 일수를 줄여주세요.`}
               </p>
             </div>
           )}
@@ -361,7 +387,7 @@ export function LeaveRequestPage() {
         <div className="bg-dark-50 rounded-xl px-4 py-3 flex justify-between items-center">
           <span className="text-xs text-dark-500">신청 후 잔여 연차</span>
           <span className={`text-sm font-bold ${isOverLimit ? 'text-primary-600' : 'text-dark-800'}`}>
-            {remainingDays - calculatedDays}일
+            {remainingDays - planned.annual}일
           </span>
         </div>
 
@@ -404,9 +430,17 @@ export function LeaveRequestPage() {
                 <span className="text-xs text-dark-400">신청 일수</span>
                 <span className="text-sm font-bold text-primary-600">{calculatedDays}일</span>
               </div>
+              {planned.substitute > 0 && (
+                <div className="flex justify-between">
+                  <span className="text-xs text-dark-400">차감 예정</span>
+                  <span className="text-sm font-semibold text-primary-700">
+                    대체휴가 {planned.substitute}일{planned.annual > 0 ? ` + 연차 ${planned.annual}일` : ''}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between">
-                <span className="text-xs text-dark-400">신청 후 잔여</span>
-                <span className="text-sm font-semibold text-dark-800">{remainingDays - calculatedDays}일</span>
+                <span className="text-xs text-dark-400">신청 후 잔여 연차</span>
+                <span className="text-sm font-semibold text-dark-800">{remainingDays - planned.annual}일</span>
               </div>
               {reason.trim() && (
                 <div className="flex justify-between">
