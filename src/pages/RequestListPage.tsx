@@ -1,11 +1,20 @@
 import { useState, useEffect, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Plus, ChevronLeft, ChevronRight, Calendar, X } from 'lucide-react'
+import { Plus, ChevronLeft, ChevronRight, Calendar, X, Search } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 import { supabase } from '../lib/supabase'
-import type { OvertimeRequest } from '../types'
+import type { OvertimeRequest, OvertimeType } from '../types'
 import { OVERTIME_TYPE_LABEL } from '../types'
 import { StatusBadge } from '../components/common/StatusBadge'
+import {
+  applyOtFilter, matchOtStatus, sortOtRows, otActiveCount, categoriesIn, calcHours,
+  DEFAULT_OT_FILTER, OT_SORT_LABEL, COMP_LABEL,
+  type OvertimeListFilter, type OtStatusFilter, type CompFilter,
+} from '../utils/overtime-list-filter'
+import { PERIOD_LABEL, periodRange, rangeText, monthLabel, shiftMonth, ym } from '../utils/list-period'
+import {
+  PeriodControl, SortSelect, AdvancedToggle, FilterRow, Segmented, MultiChips, ActiveChips, type ActiveChip,
+} from '../components/common/ListFilter'
 
 const TODAY = new Date().toISOString().split('T')[0]
 const WEEKDAYS = ['월', '화', '수', '목', '금', '토', '일']
@@ -20,14 +29,6 @@ function getWeekRange() {
   return { start: monday.toISOString().split('T')[0], end: sunday.toISOString().split('T')[0] }
 }
 
-function calcHours(start: string, end: string): number {
-  const [sh, sm] = start.split(':').map(Number)
-  const [eh, em] = end.split(':').map(Number)
-  let mins = (eh * 60 + em) - (sh * 60 + sm)
-  if (mins < 0) mins += 24 * 60
-  return mins / 60
-}
-
 function formatDate(d: string) {
   const dt = new Date(d)
   return `${dt.getMonth() + 1}/${dt.getDate()}(${['일','월','화','수','목','금','토'][dt.getDay()]})`
@@ -39,12 +40,16 @@ const TYPE_COLOR: Record<string, string> = {
   holiday: 'bg-primary-100 text-primary-700',
 }
 
-const FILTER_TABS = [
+const STATUS_TABS: { key: OtStatusFilter; label: string }[] = [
   { key: 'all', label: '전체' },
   { key: 'pending', label: '대기중' },
   { key: 'approved', label: '승인' },
   { key: 'rejected', label: '반려' },
+  { key: 'cancelled', label: '취소' },
 ]
+
+/** 관리자가 근무시간을 고친 건인지 (adjusted_by 는 타입에 없는 칼럼이라 따로 읽는다) */
+const adjustedBy = (r: OvertimeRequest) => (r as OvertimeRequest & { adjusted_by?: string | null }).adjusted_by ?? null
 
 export function RequestListPage() {
   const navigate = useNavigate()
@@ -53,12 +58,15 @@ export function RequestListPage() {
 
   const [requests, setRequests] = useState<OvertimeRequest[]>([])
   const [loading, setLoading] = useState(true)
-  const [filter, setFilter] = useState('all')
+  const [statusTab, setStatusTab] = useState<OtStatusFilter>('all')
   const [detailReq, setDetailReq] = useState<OvertimeRequest | null>(null)
   const [showCalendar, setShowCalendar] = useState(false)
-  const [listYear, setListYear] = useState(now.getFullYear())
-  const [listMonth, setListMonth] = useState(now.getMonth() + 1)
-  const [showAllMonths, setShowAllMonths] = useState(false)
+  const [listFilter, setListFilter] = useState<OvertimeListFilter>(DEFAULT_OT_FILTER)
+  const [showAdvanced, setShowAdvanced] = useState(false)
+  const [calMonthOwn, setCalMonthOwn] = useState(ym(now))
+  // 대체휴무로 처리된 연장근무 신청 id. 불러오지 못하면 null (보상 필터를 숨긴다)
+  const [substituteIds, setSubstituteIds] = useState<Set<string> | null>(null)
+  const patchFilter = (p: Partial<OvertimeListFilter>) => setListFilter((f) => ({ ...f, ...p }))
 
   useEffect(() => {
     if (!employee?.id) return
@@ -70,6 +78,18 @@ export function RequestListPage() {
       .then(({ data }) => {
         if (data) setRequests(data as OvertimeRequest[])
         setLoading(false)
+      })
+    supabase
+      .from('substitute_history')
+      .select('related_request_id')
+      .eq('employee_id', employee!.id)
+      .then(({ data, error }) => {
+        if (error || !data) return
+        setSubstituteIds(new Set(
+          (data as { related_request_id: string | null }[])
+            .map((r) => r.related_request_id)
+            .filter((id): id is string => !!id),
+        ))
       })
   }, [employee?.id])
 
@@ -86,22 +106,51 @@ export function RequestListPage() {
 
   const pendingCount = requests.filter(r => r.status === 'pending' || r.status === 'manager_approved').length
 
-  const filtered = useMemo(() => {
-    // "전체" 필터이거나 showAllMonths이면 월 필터 무시
-    let list = (filter === 'all' || showAllMonths)
-      ? requests
-      : requests.filter(r => r.date.startsWith(`${listYear}-${String(listMonth).padStart(2, '0')}`))
-    if (filter === 'pending') return list.filter(r => r.status === 'pending' || r.status === 'manager_approved')
-    if (filter !== 'all') return list.filter(r => r.status === filter)
-    return list
-  }, [requests, filter, listYear, listMonth, showAllMonths])
+  // 월별로 넘겨 볼 때 가장 늦은 달: 이번 달, 또는 그보다 뒤 날짜로 신청한 건이 있으면 그 달
+  const maxMonth = requests.reduce((m, r) => (r.date.slice(0, 7) > m ? r.date.slice(0, 7) : m), ym(now))
 
-  // 캘린더
+  // 상세 필터를 먼저 적용하고, 상태 탭 숫자도 이 기준으로 센다
+  const subIds = useMemo(() => substituteIds ?? new Set<string>(), [substituteIds])
+  const baseList = useMemo(() => applyOtFilter(requests, listFilter, subIds), [requests, listFilter, subIds])
+  const filtered = useMemo(
+    () => sortOtRows(baseList.filter(r => matchOtStatus(r, statusTab)), listFilter.sort),
+    [baseList, statusTab, listFilter.sort],
+  )
+  const approvedBase = baseList.filter(r => r.status === 'approved')
+  const approvedHours = approvedBase.reduce((s, r) => s + calcHours(r.planned_start, r.planned_end), 0)
+  const substituteHours = approvedBase.filter(r => subIds.has(r.id)).reduce((s, r) => s + calcHours(r.planned_start, r.planned_end), 0)
+  const categories = categoriesIn(requests)
+  const filterCount = otActiveCount(listFilter)
+  const resetFilter = () => setListFilter({ ...DEFAULT_OT_FILTER, sort: listFilter.sort })
+
+  // 적용 중인 조건을 칩으로 보여주고, 칩마다 그 조건만 풀 수 있게 한다
+  const activeChips: ActiveChip[] = []
+  if (listFilter.period !== 'month' || listFilter.month !== ym(now)) {
+    const label = listFilter.period === 'custom' ? rangeText(periodRange(listFilter))
+      : listFilter.period === 'month' && listFilter.month ? monthLabel(listFilter.month)
+      : PERIOD_LABEL[listFilter.period]
+    activeChips.push({ key: 'period', label, clear: () => patchFilter({ period: 'month', month: ym(now), from: '', to: '' }) })
+  }
+  if (listFilter.basis !== 'work') activeChips.push({ key: 'basis', label: '신청일 기준', clear: () => patchFilter({ basis: 'work' }) })
+  listFilter.types.forEach((t) => activeChips.push({ key: `type-${t}`, label: OVERTIME_TYPE_LABEL[t], clear: () => patchFilter({ types: listFilter.types.filter((x) => x !== t) }) }))
+  listFilter.categories.forEach((c) => activeChips.push({ key: `cat-${c}`, label: c, clear: () => patchFilter({ categories: listFilter.categories.filter((x) => x !== c) }) }))
+  if (listFilter.comp !== 'all') activeChips.push({ key: 'comp', label: COMP_LABEL[listFilter.comp], clear: () => patchFilter({ comp: 'all' }) })
+  if (listFilter.adjustedOnly) activeChips.push({ key: 'adj', label: '시간 변경된 건', clear: () => patchFilter({ adjustedOnly: false }) })
+  if (listFilter.keyword.trim()) activeChips.push({ key: 'kw', label: `"${listFilter.keyword.trim()}"`, clear: () => patchFilter({ keyword: '' }) })
+
+  // 캘린더: 월별로 보고 있으면 그 달을 따라가고, 아니면 캘린더만 따로 넘긴다
+  const calMonth = listFilter.period === 'month' && listFilter.month ? listFilter.month : calMonthOwn
+  const [calYear, calMon] = calMonth.split('-').map(Number)
+  function moveCalendar(delta: number) {
+    const next = shiftMonth(calMonth, delta)
+    if (listFilter.period === 'month') patchFilter({ month: next })
+    else setCalMonthOwn(next)
+  }
+
   const dayHoursMap = useMemo(() => {
     const map = new Map<string, { hours: number; reqs: OvertimeRequest[] }>()
-    const prefix = `${listYear}-${String(listMonth).padStart(2, '0')}`
     requests
-      .filter(r => r.status === 'approved' && r.date.startsWith(prefix))
+      .filter(r => r.status === 'approved' && r.date.startsWith(calMonth))
       .forEach(r => {
         const h = calcHours(r.planned_start, r.planned_end)
         const existing = map.get(r.date)
@@ -109,19 +158,19 @@ export function RequestListPage() {
         else map.set(r.date, { hours: h, reqs: [r] })
       })
     return map
-  }, [requests, listYear, listMonth])
+  }, [requests, calMonth])
 
   const calDays = useMemo(() => {
-    const firstDay = new Date(listYear, listMonth - 1, 1).getDay()
+    const firstDay = new Date(calYear, calMon - 1, 1).getDay()
     const offset = firstDay === 0 ? 6 : firstDay - 1
-    const lastDate = new Date(listYear, listMonth, 0).getDate()
+    const lastDate = new Date(calYear, calMon, 0).getDate()
     const cells: (number | null)[] = Array(offset).fill(null)
     for (let d = 1; d <= lastDate; d++) cells.push(d)
     return cells
-  }, [listYear, listMonth])
+  }, [calYear, calMon])
 
   function dayKey(d: number) {
-    return `${listYear}-${String(listMonth).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+    return `${calMonth}-${String(d).padStart(2, '0')}`
   }
 
   if (loading) return <div className="flex items-center justify-center py-20"><p className="text-sm text-dark-400">불러오는 중...</p></div>
@@ -165,78 +214,117 @@ export function RequestListPage() {
         </div>
       </div>
 
-      {/* 월 선택 */}
-      <div className="bg-white rounded-xl border border-dark-200">
-        <div className="flex items-center justify-between px-4 py-2.5">
+      {/* 조회 조건 */}
+      <div className="bg-white rounded-xl border border-dark-200 px-4 py-3">
+        <div className="flex items-center gap-2 flex-wrap">
+          <PeriodControl value={listFilter} onChange={patchFilter} maxMonth={maxMonth} />
+          <SortSelect value={listFilter.sort} labels={OT_SORT_LABEL} onChange={(sort) => patchFilter({ sort })} />
+          <AdvancedToggle open={showAdvanced} count={filterCount} onClick={() => setShowAdvanced((v) => !v)} />
           <button
-            onClick={() => { if (listMonth === 1) { setListYear(y => y - 1); setListMonth(12) } else setListMonth(m => m - 1); setShowAllMonths(false) }}
-            className="p-1 rounded hover:bg-dark-100 transition-colors"
+            onClick={() => setShowCalendar(v => !v)}
+            className={`ml-auto flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${showCalendar ? 'bg-primary-100 text-primary-700' : 'text-dark-400 bg-dark-50 hover:bg-dark-100 hover:text-dark-600'}`}
           >
-            <ChevronLeft size={16} className="text-dark-500" />
-          </button>
-          <button
-            onClick={() => setShowAllMonths(false)}
-            className={`text-sm font-semibold ${showAllMonths ? 'text-dark-400' : 'text-dark-800'}`}
-          >
-            {listYear}년 {listMonth}월
-          </button>
-          <button
-            onClick={() => { if (listYear === now.getFullYear() && listMonth === now.getMonth() + 1) return; if (listMonth === 12) { setListYear(y => y + 1); setListMonth(1) } else setListMonth(m => m + 1); setShowAllMonths(false) }}
-            disabled={listYear === now.getFullYear() && listMonth === now.getMonth() + 1}
-            className="p-1 rounded hover:bg-dark-100 disabled:opacity-30 transition-colors"
-          >
-            <ChevronRight size={16} className="text-dark-500" />
-          </button>
-          <button
-            onClick={() => setShowAllMonths(v => !v)}
-            className={`ml-2 px-3 py-1 text-xs font-medium rounded-full border transition-colors ${
-              showAllMonths
-                ? 'bg-primary-500 text-white border-primary-500'
-                : 'bg-white text-dark-500 border-dark-200 hover:border-primary-300'
-            }`}
-          >
-            전체
+            <Calendar size={14} />
+            캘린더
           </button>
         </div>
+
+        {/* 상세 필터 패널 */}
+        {showAdvanced && (
+          <div className="mt-2 p-3 bg-dark-50 rounded-xl space-y-3">
+            <FilterRow label="기준일">
+              <Segmented
+                value={listFilter.basis}
+                options={[{ key: 'work', label: '근무일' }, { key: 'request', label: '신청일' }]}
+                onChange={(basis) => patchFilter({ basis })}
+              />
+            </FilterRow>
+            <FilterRow label="유형" hint="여러 개 선택">
+              <MultiChips
+                value={listFilter.types}
+                options={(Object.keys(OVERTIME_TYPE_LABEL) as OvertimeType[]).map((t) => ({ key: t, label: OVERTIME_TYPE_LABEL[t] }))}
+                onChange={(types) => patchFilter({ types })}
+              />
+            </FilterRow>
+            {categories.length > 0 && (
+              <FilterRow label="야간근로 유형" hint="여러 개 선택">
+                <MultiChips
+                  value={listFilter.categories}
+                  options={categories.map((c) => ({ key: c, label: c }))}
+                  onChange={(cats) => patchFilter({ categories: cats })}
+                />
+              </FilterRow>
+            )}
+            {substituteIds && (
+              <FilterRow label="보상">
+                <Segmented
+                  value={listFilter.comp}
+                  options={(Object.keys(COMP_LABEL) as CompFilter[]).map((k) => ({ key: k, label: COMP_LABEL[k] }))}
+                  onChange={(comp) => patchFilter({ comp })}
+                />
+              </FilterRow>
+            )}
+            <FilterRow label="근무시간">
+              <Segmented
+                value={listFilter.adjustedOnly ? 'adjusted' : 'all'}
+                options={[{ key: 'all', label: '전체' }, { key: 'adjusted', label: '변경된 건만' }]}
+                onChange={(k) => patchFilter({ adjustedOnly: k === 'adjusted' })}
+              />
+            </FilterRow>
+            <FilterRow label="검색">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-dark-300 absolute left-2 top-1/2 -translate-y-1/2" />
+                <input type="search" value={listFilter.keyword} placeholder="현장명·작업내용·사유로 찾기"
+                  onChange={(e) => patchFilter({ keyword: e.target.value })} aria-label="현장명·작업내용·사유 검색"
+                  className="w-full sm:w-64 pl-7 pr-2 py-1 text-xs bg-white border border-dark-200 rounded-lg" />
+              </div>
+            </FilterRow>
+          </div>
+        )}
+
+        {/* 적용 중인 조건 */}
+        <ActiveChips chips={activeChips} onReset={resetFilter} />
+
+        <p className="text-[11px] text-dark-400 mt-2">
+          {rangeText(periodRange(listFilter))}
+          {' · '}{baseList.length}건 · 승인 <span className="font-semibold text-dark-600">{approvedHours.toFixed(1)}h</span>
+          {substituteHours > 0 && <> (대체휴무 {substituteHours.toFixed(1)}h 포함)</>}
+        </p>
       </div>
 
-      {/* 탭 + 캘린더 버튼 */}
-      <div className="flex items-center justify-between">
-        <div className="flex gap-2">
-          {FILTER_TABS.map(tab => {
-            const count = tab.key === 'all' ? requests.length
-              : tab.key === 'pending' ? pendingCount
-              : requests.filter(r => r.status === tab.key).length
-            return (
-              <button
-                key={tab.key}
-                onClick={() => setFilter(tab.key)}
-                className={`px-3 py-1.5 text-sm font-medium rounded-full border transition-colors ${
-                  filter === tab.key
-                    ? 'bg-primary-500 text-white border-primary-600'
-                    : 'bg-white text-dark-500 border-dark-200 hover:border-dark-300'
-                }`}
-              >
-                {tab.label}
-                <span className={`ml-1.5 text-xs ${filter === tab.key ? 'text-primary-200' : 'text-dark-400'}`}>{count}</span>
-              </button>
-            )
-          })}
-        </div>
-        <button
-          onClick={() => setShowCalendar(v => !v)}
-          className={`flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-lg border transition-colors ${
-            showCalendar ? 'bg-primary-50 border-primary-300 text-primary-700' : 'bg-white border-dark-200 text-dark-500 hover:border-dark-300'
-          }`}
-        >
-          <Calendar size={14} />
-          캘린더
-        </button>
+      {/* 상태 탭 */}
+      <div className="flex gap-2 flex-wrap">
+        {STATUS_TABS.map(tab => {
+          const count = baseList.filter(r => matchOtStatus(r, tab.key)).length
+          return (
+            <button
+              key={tab.key}
+              onClick={() => setStatusTab(tab.key)}
+              className={`px-3 py-1.5 text-sm font-medium rounded-full border transition-colors ${
+                statusTab === tab.key
+                  ? 'bg-primary-500 text-white border-primary-600'
+                  : 'bg-white text-dark-500 border-dark-200 hover:border-dark-300'
+              }`}
+            >
+              {tab.label}
+              <span className={`ml-1.5 text-xs ${statusTab === tab.key ? 'text-primary-200' : 'text-dark-400'}`}>{count}</span>
+            </button>
+          )
+        })}
       </div>
 
       {/* 캘린더 */}
       {showCalendar && (
         <div className="bg-white rounded-xl border border-dark-200 p-4">
+          <div className="flex items-center justify-between mb-2">
+            <button onClick={() => moveCalendar(-1)} aria-label="캘린더 이전 달" className="p-1 rounded hover:bg-dark-100">
+              <ChevronLeft size={16} className="text-dark-500" />
+            </button>
+            <span className="text-sm font-semibold text-dark-800">{monthLabel(calMonth)} · 승인 기준</span>
+            <button onClick={() => moveCalendar(1)} aria-label="캘린더 다음 달" className="p-1 rounded hover:bg-dark-100">
+              <ChevronRight size={16} className="text-dark-500" />
+            </button>
+          </div>
           <div className="grid grid-cols-7 mb-1">
             {WEEKDAYS.map(d => (
               <div key={d} className={`text-center text-xs font-medium py-1 ${d === '토' ? 'text-dark-400' : d === '일' ? 'text-primary-400' : 'text-dark-400'}`}>
@@ -274,7 +362,10 @@ export function RequestListPage() {
       {/* 테이블 */}
       {filtered.length === 0 ? (
         <div className="bg-white rounded-xl border border-dark-200 py-16 text-center">
-          <p className="text-sm text-dark-400">해당 내역이 없습니다</p>
+          <p className="text-sm text-dark-400">조건에 맞는 내역이 없습니다</p>
+          {filterCount > 0 && (
+            <button onClick={resetFilter} className="mt-2 text-xs text-primary-600 hover:underline">필터 초기화</button>
+          )}
         </div>
       ) : (
         <div className="bg-white rounded-xl border border-dark-200 overflow-hidden">
@@ -302,12 +393,18 @@ export function RequestListPage() {
                   <td className="px-3 py-2.5 text-center text-xs font-bold text-dark-300">{idx + 1}</td>
                   <td className="px-3 py-2.5 text-xs text-dark-700 whitespace-nowrap">{formatDate(req.date)}</td>
                   <td className="px-3 py-2.5">
-                    <span className={`text-xs font-medium px-1.5 py-0.5 rounded-md ${TYPE_COLOR[req.type]}`}>
-                      {OVERTIME_TYPE_LABEL[req.type]}
-                    </span>
+                    <div className="flex items-center gap-1 flex-wrap">
+                      <span className={`text-xs font-medium px-1.5 py-0.5 rounded-md whitespace-nowrap ${TYPE_COLOR[req.type]}`}>
+                        {OVERTIME_TYPE_LABEL[req.type]}
+                      </span>
+                      {subIds.has(req.id) && (
+                        <span className="text-[10px] font-semibold text-primary-700 bg-primary-50 px-1.5 py-0.5 rounded whitespace-nowrap">대체휴무</span>
+                      )}
+                    </div>
                   </td>
                   <td className="px-3 py-2.5 text-xs text-dark-600 whitespace-nowrap">
                     {req.planned_start} ~ {req.planned_end}
+                    {adjustedBy(req) && <span className="ml-1 text-[10px] font-semibold text-warning-600">변경</span>}
                   </td>
                   <td className="px-3 py-2.5 text-center text-xs font-semibold text-dark-800">
                     {calcHours(req.planned_start, req.planned_end).toFixed(1)}h
@@ -321,21 +418,24 @@ export function RequestListPage() {
                   <td className="px-3 py-2.5 text-xs text-dark-400 hidden lg:table-cell max-w-[140px] truncate">
                     {req.work_details ?? '-'}
                   </td>
-                  <td className="px-3 py-2.5">
-                    <span className="text-xs text-primary-600 hover:underline cursor-pointer">더보기 →</span>
+                  <td className="px-3 py-2.5 whitespace-nowrap">
+                    <StatusBadge status={req.status} />
                   </td>
                 </tr>
               ))}
             </tbody>
             <tfoot>
               <tr className="border-t-2 border-dark-200 bg-dark-50">
-                <td colSpan={6} className="px-3 py-2.5 text-xs font-semibold text-dark-500">
+                <td colSpan={4} className="px-3 py-2.5 text-xs font-semibold text-dark-500">
                   총 {filtered.length}건
                 </td>
                 <td className="px-3 py-2.5 text-center text-sm font-bold text-dark-800">
                   {filtered.filter(r => r.status === 'approved').reduce((s, r) => s + calcHours(r.planned_start, r.planned_end), 0).toFixed(1)}h
                 </td>
-                <td colSpan={2} className="px-3 py-2.5 text-xs text-dark-400 hidden sm:table-cell">승인 기준</td>
+                <td className="hidden sm:table-cell" />
+                <td className="hidden md:table-cell" />
+                <td className="hidden lg:table-cell" />
+                <td className="px-3 py-2.5 text-xs text-dark-400 whitespace-nowrap">승인 기준</td>
               </tr>
             </tfoot>
           </table>
