@@ -4,6 +4,7 @@ import { supabase } from '../lib/supabase'
 import { useAuth } from '../contexts/AuthContext'
 import { PayrollLedgerPanel } from '../components/payslip/PayrollLedgerPanel'
 import { DailyWorkerPanel } from '../components/payslip/DailyWorkerPanel'
+import { ledgerEmployees } from '../utils/payroll-ledger-employees'
 
 interface Payslip {
   id: string
@@ -47,6 +48,7 @@ export function AdminPayslipPage() {
   const [period, setPeriod] = useState(new Date().toISOString().slice(0, 7))
   const [tab, setTab] = useState<'register' | 'list' | 'ledger' | 'daily'>('register')
   const [filterEmpId, setFilterEmpId] = useState('')
+  const [showInactive, setShowInactive] = useState(false)
 
   // 사원별 폼 상태
   const [rowForms, setRowForms] = useState<Record<string, RowForm>>({})
@@ -168,6 +170,15 @@ export function AdminPayslipPage() {
 
   const filteredList = filterEmpId ? payslips.filter(s => s.employee_id === filterEmpId) : payslips
 
+  // 급여대장과 같은 규칙: 재직자 + (그 달 / 한 번이라도) 명세서가 있는 퇴직자만 보인다.
+  // 비활성으로 돌린 테스트·퇴직 계정이 등록 표와 직원 선택에 계속 끼지 않게 한다.
+  const slipsThisPeriod = Object.fromEntries(
+    payslips.filter(s => s.period === period).map(s => [s.employee_id, s]),
+  )
+  const registerEmployees = showInactive ? employees : ledgerEmployees(employees, slipsThisPeriod)
+  const slipEmployeeIds = new Set(payslips.map(s => s.employee_id))
+  const filterEmployees = employees.filter(e => e.is_active || slipEmployeeIds.has(e.id))
+
   if (loading) {
     return (
       <div className="flex items-center justify-center py-20">
@@ -234,8 +245,13 @@ export function AdminPayslipPage() {
               className="px-3 py-2 text-sm border border-dark-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-400"
             />
             <span className="text-xs text-dark-400">
-              {employees.length}명 재직 중 · {payslips.filter(s => s.period === period).length}명 등록 완료
+              {employees.filter(e => e.is_active).length}명 재직 중 · {payslips.filter(s => s.period === period).length}명 등록 완료
             </span>
+            {/* 퇴직 처리 뒤에 마지막 명세서를 올려야 할 때를 위해 숨긴 계정도 꺼내 볼 수 있게 둔다 */}
+            <label className="flex items-center gap-1 text-xs text-dark-400 cursor-pointer select-none">
+              <input type="checkbox" checked={showInactive} onChange={e => setShowInactive(e.target.checked)} className="accent-primary-500" />
+              퇴직·비활성 계정도 보기
+            </label>
           </div>
 
           {/* 사원 리스트 */}
@@ -253,14 +269,19 @@ export function AdminPayslipPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-dark-50">
-                  {employees.map(emp => {
+                  {registerEmployees.map(emp => {
                     const row = rowForms[emp.id]
                     if (!row) return null
                     const existing = payslips.find(s => s.employee_id === emp.id && s.period === period)
                     return (
                       <tr key={emp.id} className={`transition-colors ${row.done ? 'bg-dark-50/50' : 'hover:bg-dark-50'}`}>
                         <td className="px-4 py-3">
-                          <p className="font-medium text-dark-800 text-sm">{emp.name}</p>
+                          <p className="font-medium text-dark-800 text-sm">
+                            {emp.name}
+                            {!emp.is_active && (
+                              <span className="ml-1.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-dark-100 text-dark-500">퇴직</span>
+                            )}
+                          </p>
                           <p className="text-xs text-dark-400">{emp.department}</p>
                         </td>
                         <td className="px-4 py-3">
@@ -364,8 +385,8 @@ export function AdminPayslipPage() {
               className="px-3 py-2 text-sm border border-dark-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-400 bg-white"
             >
               <option value="">전체 직원</option>
-              {employees.map(e => (
-                <option key={e.id} value={e.id}>{e.name} ({e.department})</option>
+              {filterEmployees.map(e => (
+                <option key={e.id} value={e.id}>{e.name} ({e.department}){e.is_active ? '' : ' · 퇴직'}</option>
               ))}
             </select>
             {filterEmpId && (
