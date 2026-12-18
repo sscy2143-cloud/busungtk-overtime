@@ -3,7 +3,9 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { AlertTriangle, Users, Calendar, Clock, Info, ChevronDown } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 import { supabase } from '../lib/supabase'
-import { OVERTIME_TYPE_LABEL } from '../types'
+import { OVERTIME_TYPE_LABEL, REQUEST_STATUS_LABEL } from '../types'
+import type { OvertimeType, RequestStatus } from '../types'
+import { sameDayOvertime, ACTIVE_STATUSES, type OvertimeLikeReq } from '../utils/duplicate-request'
 import { GroupMemberSelect } from '../components/overtime/GroupMemberSelect'
 import { WeeklyGauge } from '../components/overtime/WeeklyGauge'
 import { TripRequestHint } from './trip/TripRequestHint'
@@ -83,6 +85,18 @@ function OvertimeRequestForm({ embedded = false }: { embedded?: boolean }) {
     fetchWeeklyHours()
   }, [employee?.id])
 
+  // 같은 근무일로 또 제출하는지 보려고, 아직 살아 있는 내 신청(대기·1차 승인·승인)을 불러 둔다
+  const [activeOts, setActiveOts] = useState<(OvertimeLikeReq & { type: OvertimeType })[]>([])
+  useEffect(() => {
+    if (!employee?.id) return
+    supabase
+      .from('overtime_requests')
+      .select('id, date, planned_start, planned_end, status, type')
+      .eq('employee_id', employee.id)
+      .in('status', ACTIVE_STATUSES)
+      .then(({ data }) => { if (data) setActiveOts(data as (OvertimeLikeReq & { type: OvertimeType })[]) })
+  }, [employee?.id])
+
   const timeOptions = useMemo(() => {
     const opts: string[] = []
     for (let h = 0; h < 24; h++) {
@@ -134,6 +148,29 @@ function OvertimeRequestForm({ embedded = false }: { embedded?: boolean }) {
   }, [date, startTime, endTime, forceHoliday])
 
   const isOverWeekly = currentWeeklyHours >= 12
+
+  // 같은 근무일에 이미 낸 신청 (막지는 않고 경고만, 시간이 겹치면 더 강하게)
+  const sameDay = sameDayOvertime(activeOts, date, startTime, endTime)
+  const timeOverlap = sameDay.some((x) => x.timeOverlap)
+  const duplicateNotice = sameDay.length > 0 && (
+    <div role="alert" className="mt-2 bg-warning-50 border border-warning-200 rounded-xl px-3 py-2 space-y-1">
+      <p className="flex items-center gap-1.5 text-xs font-semibold text-warning-700">
+        <AlertTriangle size={15} className="shrink-0" />
+        {timeOverlap ? '같은 날짜·시간에 이미 제출한 연장근무가 있습니다' : '같은 날짜에 이미 제출한 연장근무가 있습니다'}
+      </p>
+      <ul className="pl-6 list-disc text-xs text-warning-700 space-y-0.5">
+        {sameDay.map(({ req, timeOverlap: overlap }) => (
+          <li key={req.id}>
+            {req.planned_start}~{req.planned_end} {OVERTIME_TYPE_LABEL[req.type]} · {REQUEST_STATUS_LABEL[req.status as RequestStatus] ?? req.status}
+            {overlap && <span className="font-semibold"> · 시간 겹침</span>}
+          </li>
+        ))}
+      </ul>
+      <p className="text-[11px] text-warning-600">
+        {timeOverlap ? '같은 근무를 두 번 제출하면 반려될 수 있어요.' : '다른 시간대 근무라면 그대로 제출해도 됩니다.'}
+      </p>
+    </div>
+  )
 
   function showToast() {
     setToast(true)
@@ -270,6 +307,9 @@ function OvertimeRequestForm({ embedded = false }: { embedded?: boolean }) {
               <span className="text-xs text-dark-400">공휴일/임시공휴일로 지정</span>
             </label>
           )}
+
+          {/* 같은 날짜 중복 제출 경고 */}
+          {duplicateNotice}
         </div>
 
         {/* 야간근로 유형 */}
@@ -476,6 +516,7 @@ function OvertimeRequestForm({ embedded = false }: { embedded?: boolean }) {
               <p className="text-xs text-dark-400 mt-0.5">아래 내용을 확인 후 제출해주세요</p>
             </div>
             <div className="px-5 py-4 space-y-3">
+              {duplicateNotice}
               <div className="flex justify-between">
                 <span className="text-xs text-dark-400">근무 날짜</span>
                 <span className="text-sm font-semibold text-dark-800">{date}</span>
@@ -525,7 +566,7 @@ function OvertimeRequestForm({ embedded = false }: { embedded?: boolean }) {
                 disabled={submitting}
                 className="flex-1 py-2.5 text-sm font-bold text-white bg-primary-500 rounded-xl hover:bg-primary-600 disabled:opacity-50 transition-colors"
               >
-                {submitting ? '제출 중...' : '제출하기'}
+                {submitting ? '제출 중...' : sameDay.length > 0 ? '그래도 제출' : '제출하기'}
               </button>
             </div>
           </div>
