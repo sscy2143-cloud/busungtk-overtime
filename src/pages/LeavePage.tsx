@@ -6,7 +6,7 @@ import type { LeaveRequest, LeaveType, SubstituteHistory } from '../types'
 import { LEAVE_TYPE_LABEL } from '../types'
 import { useAuth } from '../contexts/AuthContext'
 import { supabase } from '../lib/supabase'
-import { deductedParts, substituteLabel } from '../utils/leave-substitute'
+import { deductedParts, substituteLabel, pendingDeduction } from '../utils/leave-substitute'
 import {
   applyFilter, matchStatus, sortRows, activeCount,
   DEFAULT_FILTER, SORT_LABEL, DEDUCT_LABEL,
@@ -244,6 +244,21 @@ export function LeavePage() {
   if (listFilter.deduct !== 'all') activeChips.push({ key: 'deduct', label: DEDUCT_LABEL[listFilter.deduct], clear: () => patchFilter({ deduct: 'all' }) })
   if (listFilter.keyword.trim()) activeChips.push({ key: 'kw', label: `"${listFilter.keyword.trim()}"`, clear: () => patchFilter({ keyword: '' }) })
 
+  // 연차 현황 카드의 "승인 대기": 인사·대표 승인을 기다리는 신청 (1차 승인 포함)
+  const pendingReqs = requests.filter((r) => r.status === 'pending' || r.status === 'manager_approved')
+  const pendingDays = pendingReqs.reduce((s, r) => s + Number(r.days), 0)
+  // 모두 승인되면 대체휴가/연차에서 각각 빠질 일수 (대체휴가 먼저)
+  const { substitute: pendingSub, annual: pendingAnnual } = pendingDeduction(pendingReqs, substituteRemaining)
+  const afterPending = Math.round((remaining_days - pendingAnnual) * 10) / 10
+  const afterPendingSub = Math.round((substituteRemaining - pendingSub) * 10) / 10
+  function showPending() {
+    setRequestFilter('pending')
+    // 조회 조건 때문에 목록에서 빠진 대기 건이 있으면 조건을 풀어 전부 보이게 한다
+    const visible = new Set(baseList.map((r) => r.id))
+    if (pendingReqs.some((r) => !visible.has(r.id))) setListFilter({ ...DEFAULT_FILTER, period: 'all', sort: listFilter.sort })
+    document.querySelector('[data-tour="leave-requests"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
   // 연차내역 모달용: 선택 연도의 월별 사용 내역
   const historyRequests = requests.filter(
     (r) => r.status === 'approved' && r.start_date.startsWith(String(historyYear))
@@ -282,19 +297,56 @@ export function LeavePage() {
           </div>
         )}
 
-        <div className="grid grid-cols-4 gap-2 border-t border-dark-100 pt-3">
+        {/* 폰: 3칸씩 두 줄(윗줄 = 남은 것·대기), 넓은 화면: 한 줄 */}
+        <div className="grid grid-cols-3 sm:grid-cols-6 gap-x-1 gap-y-3 sm:gap-2 border-t border-dark-100 pt-3">
+          {/* 잔여 연차·잔여 대체휴가: 승인 대기분이 승인되면 빠질 일수를 괄호로 함께 표시 */}
+          <div className="text-center" title={pendingAnnual > 0 ? `승인 대기 중인 휴가가 모두 승인되면 잔여 ${afterPending}d` : undefined}>
+            <p className="text-base font-bold text-primary-500 flex flex-wrap items-baseline justify-center gap-x-0.5">
+              <span>{remaining_days}d</span>
+              {pendingAnnual > 0 && <span className="text-[11px] font-semibold text-warning-600 whitespace-nowrap">(−{pendingAnnual})</span>}
+            </p>
+            <p className="text-xs text-dark-400 mt-0.5 whitespace-nowrap">잔여 연차</p>
+          </div>
+          <div className="text-center" title={pendingSub > 0 ? `승인 대기 중인 휴가가 모두 승인되면 대체휴가 잔여 ${afterPendingSub}d` : undefined}>
+            <p className={`text-base font-bold flex flex-wrap items-baseline justify-center gap-x-0.5 ${substituteRemaining < 0 ? 'text-danger-500' : substituteRemaining > 0 ? 'text-primary-600' : 'text-dark-300'}`}>
+              <span>{substituteRemaining}d</span>
+              {pendingSub > 0 && <span className="text-[11px] font-semibold text-warning-600 whitespace-nowrap">(−{pendingSub})</span>}
+            </p>
+            <p className="text-xs text-dark-400 mt-0.5 whitespace-nowrap">잔여 대체휴가</p>
+          </div>
+          {/* 승인 대기: 인사·대표 승인을 기다리는 신청 (누르면 아래 목록의 대기중 탭으로) */}
+          <button
+            type="button"
+            onClick={showPending}
+            disabled={pendingReqs.length === 0}
+            className="text-center rounded-lg enabled:hover:bg-warning-50 transition-colors disabled:cursor-default"
+            aria-label={`승인 대기 ${pendingDays}일 ${pendingReqs.length}건 보기`}
+          >
+            <p className={`text-base font-bold ${pendingReqs.length > 0 ? 'text-warning-600' : 'text-dark-300'}`}>{pendingDays}d</p>
+            <p className="text-xs text-dark-400 mt-0.5 whitespace-nowrap">
+              승인 대기{pendingReqs.length > 0 && <span className="ml-1 text-warning-600 font-semibold">{pendingReqs.length}건</span>}
+            </p>
+          </button>
           {[
-            { label: '잔여 연차', value: `${remaining_days}d`, color: 'text-primary-500' },
-            { label: '사용 연차', value: `${used_days}d`, color: 'text-dark-700' },
-            { label: '총 연차', value: `${total_days}d`, color: 'text-dark-700' },
-            { label: '근속연수', value: `${yearsOfService}년차`, color: 'text-dark-700' },
-          ].map(({ label, value, color }) => (
+            { label: '사용 연차', value: `${used_days}d` },
+            { label: '총 연차', value: `${total_days}d` },
+            { label: '근속연수', value: `${yearsOfService}년차` },
+          ].map(({ label, value }) => (
             <div key={label} className="text-center">
-              <p className={`text-base font-bold ${color}`}>{value}</p>
-              <p className="text-xs text-dark-400 mt-0.5">{label}</p>
+              <p className="text-base font-bold text-dark-700">{value}</p>
+              <p className="text-xs text-dark-400 mt-0.5 whitespace-nowrap">{label}</p>
             </div>
           ))}
         </div>
+        {pendingReqs.length > 0 && (
+          <p className="text-[11px] text-dark-400 mt-3 text-center leading-relaxed">
+            <span className="font-semibold text-warning-600">괄호 안 숫자</span>
+            {' — '}승인 대기 {pendingDays}일이 승인되면{' '}
+            {pendingSub > 0 && pendingAnnual > 0 && <>대체휴가 {pendingSub}일을 먼저 쓰고, 나머지 연차 {pendingAnnual}일이 차감됩니다.</>}
+            {pendingSub > 0 && pendingAnnual === 0 && <>모두 대체휴가에서 차감됩니다.</>}
+            {pendingSub === 0 && <>연차 {pendingAnnual}일이 차감됩니다.</>}
+          </p>
+        )}
       </div>
 
       {/* 신청 내역 */}

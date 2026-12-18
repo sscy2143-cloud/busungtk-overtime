@@ -23,6 +23,31 @@ export function substituteLabel(req: LeaveLike & { status: string }): string | n
 }
 
 /**
+ * 승인 대기 중인 신청이 모두 승인되면 대체휴가/연차에서 각각 몇 일 빠질지 (미리 보기용 추정).
+ * 신청한 순서대로 대체휴가 잔여를 먼저 쓰고, 기타 휴가와 대체휴가 표시가 없는 신청은 연차로 센다.
+ * (승인 화면 AdminLeavePage 의 차감 규칙과 같다)
+ */
+export function pendingDeduction(
+  pending: (LeaveLike & { type: string; created_at: string })[],
+  substituteLeft: number,
+) {
+  let pool = Math.max(0, Number(substituteLeft))
+  let substitute = 0
+  let annual = 0
+  for (const r of [...pending].sort((a, b) => a.created_at.localeCompare(b.created_at))) {
+    if (r.use_substitute && r.type !== 'special') {
+      const p = splitBySubstitute(r.days, pool)
+      pool -= p.substitute
+      substitute += p.substitute
+      annual += p.annual
+    } else {
+      annual += Number(r.days)
+    }
+  }
+  return { substitute, annual }
+}
+
+/**
  * 이미 승인된 신청이 대체휴가/연차에서 각각 몇 일 빠졌는지.
  * substitute_days 칸이 생기기 전 기록(값 0 + use_substitute)은 예전 방식대로 전부 대체휴가로 본다.
  */
