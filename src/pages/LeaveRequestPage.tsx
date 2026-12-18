@@ -1,11 +1,16 @@
 import { useState, useMemo, useEffect } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { ChevronLeft, AlertTriangle, CalendarDays } from 'lucide-react'
-import type { LeaveType } from '../types'
-import { LEAVE_TYPE_LABEL } from '../types'
+import type { LeaveType, RequestStatus } from '../types'
+import { LEAVE_TYPE_LABEL, REQUEST_STATUS_LABEL } from '../types'
 import { useAuth } from '../contexts/AuthContext'
 import { supabase } from '../lib/supabase'
 import { splitBySubstitute } from '../utils/leave-substitute'
+import { overlappingLeaves, ACTIVE_STATUSES, type LeaveLikeReq } from '../utils/duplicate-request'
+
+type ActiveLeave = LeaveLikeReq & { days: number }
+const rangeOf = (r: { start_date: string; end_date: string }) =>
+  r.start_date === r.end_date ? r.start_date : `${r.start_date} ~ ${r.end_date.slice(5)}`
 
 
 const LEAVE_TYPES: LeaveType[] = ['annual', 'half_am', 'half_pm', 'special']
@@ -107,6 +112,18 @@ export function LeaveRequestPage() {
     fetchBalance()
   }, [employee?.id])
 
+  // 같은 날짜로 또 신청하는지 보려고, 아직 살아 있는 내 신청(대기·1차 승인·승인)을 불러 둔다
+  const [activeLeaves, setActiveLeaves] = useState<ActiveLeave[]>([])
+  useEffect(() => {
+    if (!employee?.id) return
+    supabase
+      .from('leave_requests')
+      .select('id, type, start_date, end_date, days, status')
+      .eq('employee_id', employee.id)
+      .in('status', ACTIVE_STATUSES)
+      .then(({ data }) => { if (data) setActiveLeaves(data as ActiveLeave[]) })
+  }, [employee?.id])
+
   const [leaveType, setLeaveType] = useState<LeaveType>((searchParams.get('type') as LeaveType) || 'annual')
   const [otherSubType, setOtherSubType] = useState(OTHER_SUBTYPES[0].label)
   const [startDate, setStartDate] = useState('')
@@ -136,6 +153,29 @@ export function LeaveRequestPage() {
     : { substitute: 0, annual: calculatedDays }
   const isOverLimit = !isOther && planned.annual > remainingDays
   const canSubmit = startDate && calculatedDays > 0 && !isOverLimit && (isOther || reason.trim().length > 0)
+
+  // 날짜가 겹치는 기존 신청 (막지는 않고 경고만, 오전반차+오후반차는 겹침 아님)
+  const duplicates = overlappingLeaves(activeLeaves, {
+    type: leaveType,
+    start_date: startDate,
+    end_date: isHalfDay ? startDate : (endDate || startDate),
+  })
+  const duplicateNotice = duplicates.length > 0 && (
+    <div role="alert" className="bg-warning-50 border border-warning-200 rounded-xl px-3 py-2 space-y-1">
+      <p className="flex items-center gap-1.5 text-xs font-semibold text-warning-700">
+        <AlertTriangle className="w-4 h-4 shrink-0" />
+        같은 날짜에 이미 신청한 휴가가 있습니다
+      </p>
+      <ul className="pl-6 list-disc text-xs text-warning-700 space-y-0.5">
+        {duplicates.map((d) => (
+          <li key={d.id}>
+            {rangeOf(d)} {LEAVE_TYPE_LABEL[d.type]} {d.days}일 · {REQUEST_STATUS_LABEL[d.status as RequestStatus] ?? d.status}
+          </li>
+        ))}
+      </ul>
+      <p className="text-[11px] text-warning-600">중복 신청은 반려될 수 있어요. 날짜를 다시 확인해 주세요.</p>
+    </div>
+  )
 
   function handleLeaveTypeChange(type: LeaveType) {
     setLeaveType(type)
@@ -364,6 +404,9 @@ export function LeaveRequestPage() {
               </p>
             </div>
           )}
+
+          {/* 같은 날짜 중복 신청 경고 */}
+          {duplicateNotice}
         </div>
 
         {/* 사유 */}
@@ -410,6 +453,7 @@ export function LeaveRequestPage() {
               <p className="text-xs text-dark-400 mt-0.5">아래 내용을 확인 후 신청해주세요</p>
             </div>
             <div className="px-5 py-4 space-y-3">
+              {duplicateNotice}
               <div className="flex justify-between">
                 <span className="text-xs text-dark-400">연차 유형</span>
                 <span className="text-sm font-semibold text-dark-800">
@@ -461,7 +505,7 @@ export function LeaveRequestPage() {
                 disabled={submitting}
                 className="flex-1 py-2.5 text-sm font-bold text-white bg-primary-500 rounded-xl hover:bg-primary-600 disabled:opacity-50 transition-colors"
               >
-                {submitting ? '신청 중...' : '신청하기'}
+                {submitting ? '신청 중...' : duplicates.length > 0 ? '그래도 신청' : '신청하기'}
               </button>
             </div>
           </div>
