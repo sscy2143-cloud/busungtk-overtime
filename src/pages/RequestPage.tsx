@@ -153,12 +153,12 @@ function OvertimeRequestForm({ embedded = false }: { embedded?: boolean }) {
   const sameDay = sameDayOvertime(activeOts, date, startTime, endTime)
   const timeOverlap = sameDay.some((x) => x.timeOverlap)
   const duplicateNotice = sameDay.length > 0 && (
-    <div role="alert" className="mt-2 bg-warning-50 border border-warning-200 rounded-xl px-3 py-2 space-y-1">
-      <p className="flex items-center gap-1.5 text-xs font-semibold text-warning-700">
+    <div role="alert" className="mt-2 bg-warning-50 border border-warning-400 rounded-xl px-3 py-2 space-y-1">
+      <p className="flex items-center gap-1.5 text-xs font-semibold text-warning-600">
         <AlertTriangle size={15} className="shrink-0" />
         {timeOverlap ? '같은 날짜·시간에 이미 제출한 연장근무가 있습니다' : '같은 날짜에 이미 제출한 연장근무가 있습니다'}
       </p>
-      <ul className="pl-6 list-disc text-xs text-warning-700 space-y-0.5">
+      <ul className="pl-6 list-disc text-xs text-dark-700 space-y-0.5">
         {sameDay.map(({ req, timeOverlap: overlap }) => (
           <li key={req.id}>
             {req.planned_start}~{req.planned_end} {OVERTIME_TYPE_LABEL[req.type]} · {REQUEST_STATUS_LABEL[req.status as RequestStatus] ?? req.status}

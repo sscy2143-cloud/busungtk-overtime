@@ -161,12 +161,12 @@ export function LeaveRequestPage() {
     end_date: isHalfDay ? startDate : (endDate || startDate),
   })
   const duplicateNotice = duplicates.length > 0 && (
-    <div role="alert" className="bg-warning-50 border border-warning-200 rounded-xl px-3 py-2 space-y-1">
-      <p className="flex items-center gap-1.5 text-xs font-semibold text-warning-700">
+    <div role="alert" className="bg-warning-50 border border-warning-400 rounded-xl px-3 py-2 space-y-1">
+      <p className="flex items-center gap-1.5 text-xs font-semibold text-warning-600">
         <AlertTriangle className="w-4 h-4 shrink-0" />
         같은 날짜에 이미 신청한 휴가가 있습니다
       </p>
-      <ul className="pl-6 list-disc text-xs text-warning-700 space-y-0.5">
+      <ul className="pl-6 list-disc text-xs text-dark-700 space-y-0.5">
         {duplicates.map((d) => (
           <li key={d.id}>
             {rangeOf(d)} {LEAVE_TYPE_LABEL[d.type]} {d.days}일 · {REQUEST_STATUS_LABEL[d.status as RequestStatus] ?? d.status}
