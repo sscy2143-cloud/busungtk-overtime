@@ -192,10 +192,10 @@ export function AdminPayslipPage() {
       <h1 className="text-xl font-bold text-dark-900">급여명세서 관리</h1>
 
       {/* 탭 */}
-      <div className="flex gap-1 bg-dark-100 p-1 rounded-lg w-fit">
+      <div className="flex gap-1 bg-dark-100 p-1 rounded-lg w-fit max-w-full overflow-x-auto">
         <button
           onClick={() => setTab('register')}
-          className={`px-4 py-2 text-sm font-medium rounded-md transition-colors ${
+          className={`px-4 py-2 text-sm font-medium rounded-md whitespace-nowrap transition-colors ${
             tab === 'register' ? 'bg-white text-dark-900 shadow-[0_1px_3px_rgba(0,0,0,0.04)]' : 'text-dark-500 hover:text-dark-700'
           }`}
         >
@@ -203,7 +203,7 @@ export function AdminPayslipPage() {
         </button>
         <button
           onClick={() => setTab('list')}
-          className={`px-4 py-2 text-sm font-medium rounded-md transition-colors ${
+          className={`px-4 py-2 text-sm font-medium rounded-md whitespace-nowrap transition-colors ${
             tab === 'list' ? 'bg-white text-dark-900 shadow-[0_1px_3px_rgba(0,0,0,0.04)]' : 'text-dark-500 hover:text-dark-700'
           }`}
         >
@@ -211,7 +211,7 @@ export function AdminPayslipPage() {
         </button>
         <button
           onClick={() => setTab('ledger')}
-          className={`px-4 py-2 text-sm font-medium rounded-md transition-colors ${
+          className={`px-4 py-2 text-sm font-medium rounded-md whitespace-nowrap transition-colors ${
             tab === 'ledger' ? 'bg-white text-dark-900 shadow-[0_1px_3px_rgba(0,0,0,0.04)]' : 'text-dark-500 hover:text-dark-700'
           }`}
         >
@@ -219,7 +219,7 @@ export function AdminPayslipPage() {
         </button>
         <button
           onClick={() => setTab('daily')}
-          className={`px-4 py-2 text-sm font-medium rounded-md transition-colors ${
+          className={`px-4 py-2 text-sm font-medium rounded-md whitespace-nowrap transition-colors ${
             tab === 'daily' ? 'bg-white text-dark-900 shadow-[0_1px_3px_rgba(0,0,0,0.04)]' : 'text-dark-500 hover:text-dark-700'
           }`}
         >
@@ -230,9 +230,7 @@ export function AdminPayslipPage() {
       {tab === 'daily' ? (
         <DailyWorkerPanel />
       ) : tab === 'ledger' ? (
-        <div className="mx-[calc(50%-50vw)] px-2">
-          <PayrollLedgerPanel employees={employees} onSaved={fetchAll} />
-        </div>
+        <PayrollLedgerPanel employees={employees} onSaved={fetchAll} />
       ) : tab === 'register' ? (
         <>
           {/* 기간 선택 */}

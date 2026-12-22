@@ -620,13 +620,13 @@ export function PayrollLedgerPanel({ employees, onSaved }: PayrollLedgerPanelPro
                         className="rounded border-dark-300"
                       />
                     </th>
-                    <th className="px-4 py-3 text-left text-xs font-semibold text-dark-500">상태</th>
-                    <th className="px-4 py-3 text-left text-xs font-semibold text-dark-500">사원명</th>
-                    <th className="px-4 py-3 text-left text-xs font-semibold text-dark-400">부서</th>
-                    <th className="px-4 py-3 text-center text-xs font-semibold text-dark-400">입사일</th>
-                    <th className="px-4 py-3 text-right text-xs font-semibold text-dark-500">지급합계</th>
-                    <th className="px-4 py-3 text-right text-xs font-semibold text-dark-500">공제합계</th>
-                    <th className="px-4 py-3 text-right text-xs font-semibold text-dark-500">공제 후 지급액</th>
+                    <th className="px-4 py-3 text-left text-xs font-semibold text-dark-500 whitespace-nowrap">상태</th>
+                    <th className="px-4 py-3 text-left text-xs font-semibold text-dark-500 whitespace-nowrap">사원명</th>
+                    <th className="px-4 py-3 text-left text-xs font-semibold text-dark-400 whitespace-nowrap">부서</th>
+                    <th className="px-4 py-3 text-center text-xs font-semibold text-dark-400 whitespace-nowrap">입사일</th>
+                    <th className="px-4 py-3 text-right text-xs font-semibold text-dark-500 whitespace-nowrap">지급합계</th>
+                    <th className="px-4 py-3 text-right text-xs font-semibold text-dark-500 whitespace-nowrap">공제합계</th>
+                    <th className="px-4 py-3 text-right text-xs font-semibold text-dark-500 whitespace-nowrap">공제 후 지급액</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-dark-50">
@@ -650,7 +650,7 @@ export function PayrollLedgerPanel({ employees, onSaved }: PayrollLedgerPanelPro
                         </td>
                         <td className="px-4 py-3">
                           <div className="flex items-center gap-1">
-                            <span className={`px-2 py-1 rounded-md text-xs font-medium ${s.cls}`}>{s.text}</span>
+                            <span className={`px-2 py-1 rounded-md text-xs font-medium whitespace-nowrap ${s.cls}`}>{s.text}</span>
                             {r.status === 'generated' && (
                               <button
                                 type="button"
@@ -663,7 +663,7 @@ export function PayrollLedgerPanel({ employees, onSaved }: PayrollLedgerPanelPro
                             )}
                           </div>
                         </td>
-                        <td className="px-4 py-3">
+                        <td className="px-4 py-3 whitespace-nowrap">
                           <button
                             type="button"
                             onClick={e => { e.stopPropagation(); openInfoPopup(r.employee) }}
@@ -675,11 +675,11 @@ export function PayrollLedgerPanel({ employees, onSaved }: PayrollLedgerPanelPro
                             <span className="ml-1.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-dark-100 text-dark-500">퇴직</span>
                           )}
                         </td>
-                        <td className="px-4 py-3 text-xs text-dark-400">{r.employee.department}</td>
-                        <td className="px-4 py-3 text-center text-xs text-dark-500">{r.employee.hire_date ?? '-'}</td>
-                        <td className="px-4 py-3 text-right text-dark-700">{fmt(r.totalPayment)}</td>
-                        <td className="px-4 py-3 text-right text-dark-700">{fmt(r.totalDeduction)}</td>
-                        <td className="px-4 py-3 text-right font-semibold text-dark-900">{fmt(r.netPay)}</td>
+                        <td className="px-4 py-3 text-xs text-dark-400 whitespace-nowrap">{r.employee.department}</td>
+                        <td className="px-4 py-3 text-center text-xs text-dark-500 whitespace-nowrap">{r.employee.hire_date ?? '-'}</td>
+                        <td className="px-4 py-3 text-right text-dark-700 whitespace-nowrap">{fmt(r.totalPayment)}</td>
+                        <td className="px-4 py-3 text-right text-dark-700 whitespace-nowrap">{fmt(r.totalDeduction)}</td>
+                        <td className="px-4 py-3 text-right font-semibold text-dark-900 whitespace-nowrap">{fmt(r.netPay)}</td>
                       </tr>
                     )
                   })}
@@ -689,8 +689,8 @@ export function PayrollLedgerPanel({ employees, onSaved }: PayrollLedgerPanelPro
           </div>
           )}
 
-          <div className="mt-3 flex items-center justify-between relative">
-            <span className="text-xs text-dark-400">{bulkSelectedIds.size}명 선택됨</span>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 relative">
+            <span className="text-xs text-dark-400 whitespace-nowrap">{bulkSelectedIds.size}명 선택됨</span>
             <div className="relative">
               <button
                 type="button"
