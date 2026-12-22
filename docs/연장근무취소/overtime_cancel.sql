@@ -9,6 +9,31 @@
 -- ============================================================
 begin;
 
+-- 0) 사전 점검: 맞지 않으면 여기서 멈추고 아무것도 바뀌지 않는다
+do $$
+declare
+  v_bad text;
+begin
+  select string_agg(c.conrelid::regclass::text || '.' || c.conname, ', ') into v_bad
+  from pg_constraint c
+  where c.contype = 'c'
+    and pg_get_constraintdef(c.oid) like '%''cancelled''%'
+    and pg_get_constraintdef(c.oid) not like '%''cancel_requested''%'
+    and (c.conrelid = 'public.approval_history'::regclass
+         or (c.conrelid = 'public.overtime_requests'::regclass and c.conname <> 'overtime_requests_status_check'));
+  if v_bad is null then
+    select string_agg(c.conrelid::regclass::text || '.' || c.conname, ', ') into v_bad
+    from pg_constraint c
+    where c.contype = 'c' and c.conrelid = 'public.approval_history'::regclass
+      and pg_get_constraintdef(c.oid) ~ '(from_status|to_status)'
+      and pg_get_constraintdef(c.oid) not like '%''cancel_requested''%';
+  end if;
+  if v_bad is not null then
+    raise exception '중단: 취소요청 상태를 막는 규칙이 있습니다 (%)', v_bad;
+  end if;
+end;
+$$;
+
 alter table public.overtime_requests drop constraint if exists overtime_requests_status_check;
 alter table public.overtime_requests add constraint overtime_requests_status_check
   check (status in ('pending', 'manager_approved', 'approved', 'rejected', 'cancel_requested', 'cancelled'));
@@ -81,3 +106,14 @@ grant execute on function public.request_overtime_cancel(uuid, text) to authenti
 grant execute on function public.confirm_overtime_cancel(uuid) to authenticated;
 
 commit;
+
+-- 결과 확인: 함수 2줄과 상태값 규칙 1줄이 나오면 정상
+select '함수' as 구분, p.proname::text as 이름, '추가됨' as 내용
+from pg_proc p
+where p.pronamespace = 'public'::regnamespace
+  and p.proname in ('request_overtime_cancel', 'confirm_overtime_cancel')
+union all
+select '상태값', c.conname::text, pg_get_constraintdef(c.oid)
+from pg_constraint c
+where c.conrelid = 'public.overtime_requests'::regclass and c.conname = 'overtime_requests_status_check'
+order by 1, 2;
