@@ -1,7 +1,7 @@
 export type UserRole = 'employee' | 'manager' | 'admin'
 export type EmployeeType = 'office' | 'field'
 export type OvertimeType = 'extended' | 'night' | 'holiday'
-export type RequestStatus = 'pending' | 'manager_approved' | 'approved' | 'rejected' | 'cancelled'
+export type RequestStatus = 'pending' | 'manager_approved' | 'approved' | 'rejected' | 'cancel_requested' | 'cancelled'
 export type GroupMemberStatus = 'pending_confirm' | 'confirmed' | 'declined'
 export type LeaveType = 'annual' | 'half_am' | 'half_pm' | 'special'
 export type WarningLevel = 'normal' | 'caution' | 'warning' | 'exceeded'
@@ -157,7 +157,8 @@ export const REQUEST_STATUS_LABEL: Record<RequestStatus, string> = {
   manager_approved: '1차 승인',
   approved: '승인',
   rejected: '반려',
-  cancelled: '취소',
+  cancel_requested: '취소요청',
+  cancelled: '취소 완료',
 }
 
 export const LEAVE_TYPE_LABEL: Record<LeaveType, string> = {

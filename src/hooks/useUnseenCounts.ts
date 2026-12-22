@@ -25,7 +25,7 @@ export function markAsSeen(category: string, employeeId: string, itemId: string)
   window.dispatchEvent(new CustomEvent('unseen-updated'))
 }
 
-export function useUnseenCounts(employeeId: string | undefined, isAdmin: boolean) {
+export function useUnseenCounts(employeeId: string | undefined, isAdmin: boolean, isHr = false) {
   const [overtimeCount, setOvertimeCount] = useState(0)
   const [leaveCount, setLeaveCount] = useState(0)
   const [expenseCount, setExpenseCount] = useState(0)
@@ -47,7 +47,16 @@ export function useUnseenCounts(employeeId: string | undefined, isAdmin: boolean
       if (cleanedSeen.size !== seen.size) {
         saveSeenIds(`${SEEN_KEY_PREFIX}overtime_${employeeId}`, cleanedSeen)
       }
-      setOvertimeCount(overtimes.filter(r => !cleanedSeen.has(r.id)).length)
+      // 취소요청은 인사담당자가 확인할 때까지 계속 센다 (본 것만으로 줄지 않음)
+      let cancelRequests = 0
+      if (isHr) {
+        const { count } = await supabase
+          .from('overtime_requests')
+          .select('id', { count: 'exact', head: true })
+          .eq('status', 'cancel_requested')
+        cancelRequests = count ?? 0
+      }
+      setOvertimeCount(overtimes.filter(r => !cleanedSeen.has(r.id)).length + cancelRequests)
     }
 
     // Fetch pending leave requests
@@ -81,7 +90,7 @@ export function useUnseenCounts(employeeId: string | undefined, isAdmin: boolean
       }
       setExpenseCount(expenses.filter(r => !cleanedSeen.has(r.id)).length)
     }
-  }, [employeeId, isAdmin])
+  }, [employeeId, isAdmin, isHr])
 
   useEffect(() => {
     refresh()

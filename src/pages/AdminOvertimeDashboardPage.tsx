@@ -152,10 +152,16 @@ export function AdminOvertimeDashboardPage() {
   }
 
   async function handleQuickApprove(id: string) {
-    await supabase
+    const { data: updated } = await supabase
       .from('overtime_requests')
       .update({ status: 'approved', approved_by: employee?.id, approved_at: new Date().toISOString() })
       .eq('id', id)
+      .eq('status', 'pending')
+      .select('id')
+    if (!updated?.length) {
+      alert('직원이 취소를 요청했거나 이미 처리된 신청입니다. 화면을 새로고침해 주세요.')
+      return
+    }
     setAllRequests(prev => prev.map(r => r.id === id ? { ...r, status: 'approved' } : r))
   }
 

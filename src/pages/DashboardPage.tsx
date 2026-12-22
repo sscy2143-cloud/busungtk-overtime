@@ -5,6 +5,7 @@ import { FilePlus, CalendarPlus, Clock, Bell, HelpCircle, ChevronRight, Trending
 import { useAuth } from '../contexts/AuthContext'
 import { supabase } from '../lib/supabase'
 import { StatusBadge } from '../components/common/StatusBadge'
+import { overtimeBadgeLabel } from '../utils/overtime-cancel'
 
 import type { RequestStatus, OvertimeType, LeaveType } from '../types'
 import { OVERTIME_TYPE_LABEL, LEAVE_TYPE_LABEL } from '../types'
@@ -354,7 +355,7 @@ export function DashboardPage() {
                     </p>
                   </div>
                 </div>
-                <StatusBadge status={req.status} />
+                <StatusBadge status={req.status} label={req.kind === 'overtime' ? overtimeBadgeLabel(req.status) : undefined} />
               </li>
             ))}
           </ul>

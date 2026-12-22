@@ -4,7 +4,7 @@ import { periodRange, inRange, ym, type PeriodFilter } from './list-period'
 
 export type OtBasis = 'work' | 'request'
 export type CompFilter = 'all' | 'pay' | 'substitute'
-export type OtStatusFilter = 'all' | 'pending' | 'approved' | 'rejected' | 'cancelled'
+export type OtStatusFilter = 'all' | 'pending' | 'approved' | 'rejected' | 'cancel_requested' | 'cancelled'
 export type OtSortKey = 'workDesc' | 'workAsc' | 'requestDesc' | 'requestAsc' | 'hoursDesc'
 
 export interface OvertimeListFilter extends PeriodFilter {

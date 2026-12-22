@@ -6,6 +6,7 @@ import { StatusBadge } from '../components/common/StatusBadge'
 import { useAuth } from '../contexts/AuthContext'
 import { supabase } from '../lib/supabase'
 import type { OvertimeRequest, ApprovalHistory, OvertimeType } from '../types'
+import { overtimeBadgeLabel } from '../utils/overtime-cancel'
 import { REQUEST_STATUS_LABEL, OVERTIME_TYPE_LABEL } from '../types'
 import { TripPendingNotice } from './trip/TripPendingNotice'
 
@@ -46,6 +47,9 @@ interface ApproveChoiceModal {
   empName: string
 }
 
+/** 승인·반려·시간 조정을 할 수 있는 상태. 취소요청·취소 완료 건은 건드리지 않는다 */
+const OPEN_STATUSES = ['pending', 'manager_approved', 'approved', 'rejected']
+
 export function AdminApprovalsPage() {
   const { employee } = useAuth()
   const isAdminRole = employee?.role === 'admin'
@@ -64,7 +68,7 @@ export function AdminApprovalsPage() {
   const [detailModal, setDetailModal] = useState<string | null>(null)
   const [managerApproveConfirm, setManagerApproveConfirm] = useState<{ open: boolean; id: string }>({ open: false, id: '' })
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [listFilter, setListFilter] = useState<'all' | 'pending' | 'ceo_pending' | 'manager_pending' | 'approved' | 'rejected' | 'cancelled'>('pending')
+  const [listFilter, setListFilter] = useState<'all' | 'pending' | 'ceo_pending' | 'manager_pending' | 'approved' | 'rejected' | 'cancel_requested' | 'cancelled'>('pending')
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'danger' } | null>(null)
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
@@ -150,6 +154,24 @@ export function AdminApprovalsPage() {
     })
   }
 
+  // 화면을 열어 둔 사이 직원이 취소를 요청한 건: 되살아나지 않게 처리를 멈추고 목록을 새로 읽는다
+  async function handleAlreadyCancelled() {
+    alert('직원이 취소를 요청했거나 이미 취소된 신청입니다. 목록을 새로 불러옵니다.')
+    await fetchOvertimes()
+  }
+
+  // 취소요청 확인 → 취소 완료 (인사담당자만). 권한·상태 확인과 이력 저장은 DB 함수가 한다
+  const [confirmingCancel, setConfirmingCancel] = useState(false)
+  async function handleConfirmCancel(id: string) {
+    if (confirmingCancel) return
+    setConfirmingCancel(true)
+    const { error } = await supabase.rpc('confirm_overtime_cancel', { p_request_id: id })
+    if (error) alert('취소 확인에 실패했습니다: ' + error.message)
+    else showToast('취소 완료 처리되었습니다', 'success')
+    await fetchOvertimes()
+    setConfirmingCancel(false)
+  }
+
   // 2단계 승인 (대표 + 인사담당자 모두 승인해야 최종 approved)
   async function handleApprove(id: string) {
     const req = overtimes.find(r => r.id === id)
@@ -171,15 +193,21 @@ export function AdminApprovalsPage() {
       updateFields.status = req.approved_at ? 'approved' : 'manager_approved'
     }
 
-    const { error } = await supabase
+    const { data: updated, error } = await supabase
       .from('overtime_requests')
       .update(updateFields)
       .eq('id', id)
+      .in('status', OPEN_STATUSES)
+      .select('id')
 
     if (error) {
       console.error('승인 실패:', error.message)
       alert('승인 처리에 실패했습니다: ' + error.message)
       return
+    }
+    if (!updated?.length) {
+      setApproveChoiceModal(p => ({ ...p, open: false }))
+      return handleAlreadyCancelled()
     }
 
     await recordHistory(id, 'overtime', req.status, updateFields.status as string, null)
@@ -229,15 +257,21 @@ export function AdminApprovalsPage() {
       updateFields.status = req.approved_at ? 'approved' : 'manager_approved'
     }
 
-    const { error } = await supabase
+    const { data: updated, error } = await supabase
       .from('overtime_requests')
       .update(updateFields)
       .eq('id', id)
+      .in('status', OPEN_STATUSES)
+      .select('id')
 
     if (error) {
       console.error('승인 실패:', error.message)
       alert('승인 처리에 실패했습니다: ' + error.message)
       return
+    }
+    if (!updated?.length) {
+      setApproveChoiceModal(p => ({ ...p, open: false }))
+      return handleAlreadyCancelled()
     }
 
     await recordHistory(id, 'overtime', req.status, updateFields.status as string, `대체휴가 ${compLeaveHours}시간 전환`)
@@ -271,14 +305,20 @@ export function AdminApprovalsPage() {
     const req = overtimes.find((r) => r.id === id)
     const fromStatus = req?.status ?? 'pending'
 
-    const { error } = await supabase
+    const { data: updated, error } = await supabase
       .from('overtime_requests')
       .update({ status: 'rejected', rejection_reason: reason })
       .eq('id', id)
+      .in('status', OPEN_STATUSES)
+      .select('id')
 
     if (error) {
       void error
       return
+    }
+    if (!updated?.length) {
+      setRejectModal({ open: false, id: '', reason: '' })
+      return handleAlreadyCancelled()
     }
 
     await recordHistory(id, 'overtime', fromStatus as any, 'rejected', reason)
@@ -298,6 +338,8 @@ export function AdminApprovalsPage() {
     const now = new Date().toISOString()
     const myRole = employee?.role
 
+    let skipped = 0
+
     for (const id of ids) {
       const req = overtimes.find(r => r.id === id)
       if (!req) continue
@@ -315,17 +357,21 @@ export function AdminApprovalsPage() {
         updateFields.status = req.approved_at ? 'approved' : 'manager_approved'
       }
 
-      await supabase
+      const { data: updated } = await supabase
         .from('overtime_requests')
         .update(updateFields)
         .eq('id', id)
+        .in('status', OPEN_STATUSES)
+        .select('id')
+      if (!updated?.length) { skipped++; continue }
       await recordHistory(id, 'overtime', req.status, updateFields.status as string, null)
       await finalizeCompLeaveIfPending(id, updateFields.status as string)
     }
 
     await fetchOvertimes()
     setCheckedIds(new Set())
-    showToast('일괄 승인 처리되었습니다', 'success')
+    if (skipped > 0) alert(`${skipped}건은 직원이 취소를 요청했거나 저장되지 않아 승인하지 않았습니다. 목록을 확인해 주세요.`)
+    if (skipped < ids.length) showToast('일괄 승인 처리되었습니다', 'success')
   }
 
   function openTimeEdit(id: string) {
@@ -339,7 +385,7 @@ export function AdminApprovalsPage() {
     const req = overtimes.find(r => r.id === id)
     if (!req) return
 
-    const { error } = await supabase
+    const { data: updated, error } = await supabase
       .from('overtime_requests')
       .update({
         original_start: req.planned_start,
@@ -351,11 +397,17 @@ export function AdminApprovalsPage() {
         adjustment_reason: reason,
       })
       .eq('id', id)
+      .in('status', OPEN_STATUSES)
+      .select('id')
 
     if (error) {
       console.error('시간 조정 실패:', error.message)
       alert('시간 조정에 실패했습니다: ' + error.message)
       return
+    }
+    if (!updated?.length) {
+      setTimeEditModal({ open: false, id: '', start: '', end: '', reason: '' })
+      return handleAlreadyCancelled()
     }
 
     await recordHistory(id, 'overtime', req.status, req.status, `시간 조정: ${start} ~ ${end} (사유: ${reason})`)
@@ -478,6 +530,7 @@ export function AdminApprovalsPage() {
     pending: 'text-warning-600',
     approved: 'text-success-600',
     rejected: 'text-danger-600',
+    cancel_requested: 'text-warning-600',
     cancelled: 'text-dark-500',
   }
 
@@ -489,6 +542,7 @@ export function AdminApprovalsPage() {
     if (listFilter === 'manager_pending') return isPendingStatus && !(r as any).manager_approved_at
     if (listFilter === 'approved') return r.status === 'approved'
     if (listFilter === 'rejected') return r.status === 'rejected'
+    if (listFilter === 'cancel_requested') return r.status === 'cancel_requested'
     if (listFilter === 'cancelled') return r.status === 'cancelled'
     return true
   })
@@ -499,6 +553,7 @@ export function AdminApprovalsPage() {
   const countManagerPending = filteredOvertimes.filter(r => (r.status === 'pending' || r.status === 'manager_approved') && !(r as any).manager_approved_at).length
   const countApproved = filteredOvertimes.filter(r => r.status === 'approved').length
   const countRejected = filteredOvertimes.filter(r => r.status === 'rejected').length
+  const countCancelRequested = filteredOvertimes.filter(r => r.status === 'cancel_requested').length
   const countCancelled = filteredOvertimes.filter(r => r.status === 'cancelled').length
 
   const selectedReq = selectedId ? overtimes.find(r => r.id === selectedId) ?? null : null
@@ -517,6 +572,20 @@ export function AdminApprovalsPage() {
           <span className="text-2xl font-black text-warning-600">{countPending}</span>
           <span className="text-sm font-semibold text-warning-700">건의 야근 신청이 승인 대기 중입니다</span>
         </div>
+      )}
+
+      {/* 취소요청 배너 (인사담당자만) */}
+      {employee?.role === 'manager' && countCancelRequested > 0 && (
+        <button
+          onClick={() => {
+            setListFilter('cancel_requested')
+            setSelectedId(filteredOvertimes.find(r => r.status === 'cancel_requested')?.id ?? null)
+          }}
+          className="flex items-center gap-3 text-left bg-white border border-warning-400 rounded-xl px-4 py-3 shrink-0 hover:bg-warning-50"
+        >
+          <span className="text-2xl font-black text-warning-600">{countCancelRequested}</span>
+          <span className="text-sm font-semibold text-dark-800">건의 취소요청이 확인을 기다립니다 · 눌러서 보기</span>
+        </button>
       )}
 
       {/* 출장 검토 대기 알림 — 코드 스위치 OFF·대표 아님이면 아무것도 그리지 않는다 */}
@@ -631,7 +700,8 @@ export function AdminApprovalsPage() {
                   { key: 'manager_pending', label: '인사미승인', count: countManagerPending },
                   { key: 'approved', label: '승인', count: countApproved },
                   { key: 'rejected', label: '반려', count: countRejected },
-                  { key: 'cancelled', label: '취소', count: countCancelled },
+                  { key: 'cancel_requested', label: '취소요청', count: countCancelRequested },
+                  { key: 'cancelled', label: '취소 완료', count: countCancelled },
                 ] as const
               ).map(({ key, label, count }) => (
                 <button
@@ -751,7 +821,7 @@ export function AdminApprovalsPage() {
                         {emp?.department && (
                           <span className="text-xs text-dark-500 bg-dark-100 px-2 py-0.5 rounded-full">{emp.department}</span>
                         )}
-                        <StatusBadge status={req.status} />
+                        <StatusBadge status={req.status} label={overtimeBadgeLabel(req.status)} />
                       </div>
                     </div>
                   </div>
@@ -842,6 +912,13 @@ export function AdminApprovalsPage() {
                         <span className="text-danger-600">{req.rejection_reason}</span>
                       </>
                     )}
+
+                    {(req.status === 'cancel_requested' || req.status === 'cancelled') && req.rejection_reason && (
+                      <>
+                        <span className="text-dark-500 font-medium pt-0.5">취소사유</span>
+                        <span className="text-dark-800 whitespace-pre-wrap">{req.rejection_reason}</span>
+                      </>
+                    )}
                   </div>
 
                   {/* 같은 날짜 신청 비교 (관리자만) */}
@@ -897,6 +974,18 @@ export function AdminApprovalsPage() {
                 {/* Action buttons */}
                 {(isAdminRole || employee?.role === 'manager') && (
                   <div className="px-5 py-4 border-t border-dark-100 bg-white flex flex-col gap-2 shrink-0">
+                    {req.status === 'cancel_requested' && (employee?.role === 'manager' ? (
+                      <button
+                        onClick={() => handleConfirmCancel(req.id)}
+                        disabled={confirmingCancel}
+                        className="w-full flex items-center justify-center gap-2 py-3.5 text-base font-bold text-white bg-primary-500 rounded-xl hover:bg-primary-600 disabled:opacity-50 transition-colors"
+                      >
+                        <CheckSquare className="w-5 h-5" />
+                        {confirmingCancel ? '처리 중...' : '취소 확인 (취소 완료 처리)'}
+                      </button>
+                    ) : (
+                      <p className="text-sm text-dark-500 text-center py-2">인사담당자가 확인하면 취소가 완료됩니다</p>
+                    ))}
                     {(req.status === 'pending' || req.status === 'manager_approved') && (
                       <>
                         <button
@@ -1256,7 +1345,7 @@ export function AdminApprovalsPage() {
                     <div className="grid grid-cols-[100px_1fr] divide-x divide-dark-200">
                       <div className="bg-dark-50 px-3 py-2.5 font-medium text-dark-600">상태</div>
                       <div className="px-3 py-2.5">
-                        <StatusBadge status={req.status} />
+                        <StatusBadge status={req.status} label={overtimeBadgeLabel(req.status)} />
                       </div>
                     </div>
                     {req.status === 'approved' && (

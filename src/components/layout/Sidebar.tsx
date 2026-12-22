@@ -52,7 +52,7 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
   const [leaveEmployeeOpen, setLeaveEmployeeOpen] = useState(true)
   const [etcOpen, setEtcOpen] = useState(true)
   const [payOpen, setPayOpen] = useState(true)
-  const { overtimeCount, leaveCount, expenseCount } = useUnseenCounts(employee?.id, isAdmin)
+  const { overtimeCount, leaveCount, expenseCount } = useUnseenCounts(employee?.id, isAdmin, employee?.role === 'manager')
 
   const navLinkClass = ({ isActive }: { isActive: boolean }) =>
     `flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${

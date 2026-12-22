@@ -11,6 +11,7 @@ import {
   DEFAULT_OT_FILTER, OT_SORT_LABEL, COMP_LABEL,
   type OvertimeListFilter, type OtStatusFilter, type CompFilter,
 } from '../utils/overtime-list-filter'
+import { canCancelOvertime, isCancelLocked, overtimeBadgeLabel } from '../utils/overtime-cancel'
 import { PERIOD_LABEL, periodRange, rangeText, monthLabel, shiftMonth, ym } from '../utils/list-period'
 import {
   PeriodControl, SortSelect, AdvancedToggle, FilterRow, Segmented, MultiChips, ActiveChips, type ActiveChip,
@@ -45,7 +46,8 @@ const STATUS_TABS: { key: OtStatusFilter; label: string }[] = [
   { key: 'pending', label: '대기중' },
   { key: 'approved', label: '승인' },
   { key: 'rejected', label: '반려' },
-  { key: 'cancelled', label: '취소' },
+  { key: 'cancel_requested', label: '취소요청' },
+  { key: 'cancelled', label: '취소 완료' },
 ]
 
 /** 관리자가 근무시간을 고친 건인지 (adjusted_by 는 타입에 없는 칼럼이라 따로 읽는다) */
@@ -60,6 +62,9 @@ export function RequestListPage() {
   const [loading, setLoading] = useState(true)
   const [statusTab, setStatusTab] = useState<OtStatusFilter>('all')
   const [detailReq, setDetailReq] = useState<OvertimeRequest | null>(null)
+  // 취소 사유 입력창. null 이면 닫힘
+  const [cancelReason, setCancelReason] = useState<string | null>(null)
+  const [cancelling, setCancelling] = useState(false)
   const [showCalendar, setShowCalendar] = useState(false)
   const [listFilter, setListFilter] = useState<OvertimeListFilter>(DEFAULT_OT_FILTER)
   const [showAdvanced, setShowAdvanced] = useState(false)
@@ -92,6 +97,33 @@ export function RequestListPage() {
         ))
       })
   }, [employee?.id])
+
+  function closeDetail() {
+    if (cancelling) return
+    setDetailReq(null)
+    setCancelReason(null)
+  }
+
+  // 승인 전 신청의 취소요청 (인사담당자가 확인하면 취소 완료). 조건(본인·대기·미승인) 확인과 이력 저장은 DB 함수가 한 번에 한다
+  async function handleCancel() {
+    const reason = cancelReason?.trim()
+    if (!detailReq || !reason || cancelling) return
+    setCancelling(true)
+    const { error } = await supabase.rpc('request_overtime_cancel', { p_request_id: detailReq.id, p_reason: reason })
+    if (error) alert('취소를 요청하지 못했습니다: ' + error.message)
+    // 실패했다면 그사이 승인됐을 수 있으므로, 성공·실패 모두 최신 상태를 다시 읽는다
+    const { data } = await supabase
+      .from('overtime_requests')
+      .select('*, approver:employees!overtime_requests_approved_by_fkey(name, role)')
+      .eq('id', detailReq.id)
+      .maybeSingle()
+    const latest = (data as OvertimeRequest | null)
+      ?? (error ? detailReq : { ...detailReq, status: 'cancel_requested' as const, rejection_reason: reason })
+    setRequests((prev) => prev.map((r) => (r.id === latest.id ? latest : r)))
+    setDetailReq(latest)
+    setCancelReason(null)
+    setCancelling(false)
+  }
 
   const weekRange = getWeekRange()
   const thisMonthPrefix = TODAY.slice(0, 7)
@@ -419,7 +451,7 @@ export function RequestListPage() {
                     {req.work_details ?? '-'}
                   </td>
                   <td className="px-3 py-2.5 whitespace-nowrap">
-                    <StatusBadge status={req.status} />
+                    <StatusBadge status={req.status} label={overtimeBadgeLabel(req.status)} />
                   </td>
                 </tr>
               ))}
@@ -449,16 +481,16 @@ export function RequestListPage() {
         const hours = calcHours(req.planned_start, req.planned_end).toFixed(1)
         return (
           <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center px-4">
-            <div className="absolute inset-0 bg-black/40" onClick={() => setDetailReq(null)} />
-            <div className="relative bg-white rounded-2xl w-full max-w-md shadow-xl">
+            <div className="absolute inset-0 bg-black/40" onClick={closeDetail} />
+            <div className="relative bg-white rounded-2xl w-full max-w-md shadow-xl max-h-[90vh] overflow-y-auto">
               <div className="flex items-center justify-between px-5 py-4 border-b border-dark-100">
                 <h3 className="text-base font-bold text-dark-900">신청 상세</h3>
-                <button onClick={() => setDetailReq(null)}><X size={18} className="text-dark-400" /></button>
+                <button onClick={closeDetail} aria-label="닫기"><X size={18} className="text-dark-400" /></button>
               </div>
               <div className="px-5 py-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-xs text-dark-400">상태</span>
-                  <StatusBadge status={req.status} />
+                  <StatusBadge status={req.status} label={overtimeBadgeLabel(req.status)} />
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-xs text-dark-400">날짜</span>
@@ -528,6 +560,61 @@ export function RequestListPage() {
                     <p className="text-xs font-semibold text-warning-600 mb-1">승인 취소 사유</p>
                     <p className="text-sm text-warning-700">{req.rejection_reason}</p>
                     <p className="text-xs text-dark-500 mt-1">관리자가 승인을 취소하여 다시 대기 상태로 변경했습니다.</p>
+                  </div>
+                )}
+                {(req.status === 'cancel_requested' || req.status === 'cancelled') && req.rejection_reason && (
+                  <div className="bg-dark-50 border border-dark-200 rounded-xl px-3 py-2.5">
+                    <p className="text-xs font-semibold text-dark-500 mb-1">취소 사유</p>
+                    <p className="text-sm text-dark-700 whitespace-pre-wrap">{req.rejection_reason}</p>
+                    {req.status === 'cancel_requested' && (
+                      <p className="text-xs text-dark-500 mt-1">인사담당자가 확인하면 취소가 완료됩니다.</p>
+                    )}
+                  </div>
+                )}
+                {isCancelLocked(req) && (
+                  <p className="text-xs text-dark-500">승인이 시작된 신청은 취소를 요청할 수 없습니다. 잘못 올렸다면 관리자에게 반려를 요청해 주세요.</p>
+                )}
+                {canCancelOvertime(req) && cancelReason === null && (
+                  <button
+                    onClick={() => setCancelReason('')}
+                    className="w-full py-2.5 text-sm font-medium text-danger-600 border border-danger-200 rounded-xl hover:bg-danger-50 transition-colors"
+                  >
+                    취소요청
+                  </button>
+                )}
+                {canCancelOvertime(req) && cancelReason !== null && (
+                  <div className="border border-danger-200 rounded-xl p-3 space-y-2">
+                    <label htmlFor="ot-cancel-reason" className="block text-sm font-semibold text-dark-800">취소 사유 (필수)</label>
+                    <textarea
+                      id="ot-cancel-reason"
+                      autoFocus
+                      value={cancelReason}
+                      onChange={(e) => setCancelReason(e.target.value)}
+                      maxLength={200}
+                      rows={2}
+                      placeholder="예: 근무 날짜를 잘못 입력함"
+                      className="w-full px-3 py-2 text-sm border border-dark-200 rounded-xl focus:outline-none focus:border-primary-500 resize-none"
+                    />
+                    <p className="text-xs text-dark-500">
+                      인사담당자가 확인하면 취소가 완료되고, 사유는 기록으로 남습니다. 요청은 되돌릴 수 없으니, 내용을 고치려면 새로 제출해 주세요.
+                      {req.group_id && ' 함께 올린 다른 직원의 신청은 취소되지 않습니다.'}
+                    </p>
+                    <div className="flex gap-2">
+                      <button
+                        onClick={() => setCancelReason(null)}
+                        disabled={cancelling}
+                        className="flex-1 py-2.5 text-sm font-medium text-dark-600 border border-dark-200 rounded-xl hover:bg-dark-50"
+                      >
+                        돌아가기
+                      </button>
+                      <button
+                        onClick={handleCancel}
+                        disabled={cancelling || !cancelReason.trim()}
+                        className="flex-1 py-2.5 text-sm font-semibold text-white bg-danger-500 rounded-xl hover:bg-danger-600 disabled:opacity-40 transition-colors"
+                      >
+                        {cancelling ? '요청하는 중...' : '취소요청 보내기'}
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>

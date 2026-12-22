@@ -556,6 +556,8 @@ export function AdminOvertimePayPage() {
           approved: { text: '승인', cls: 'bg-success-50 text-success-700' },
           pending:  { text: '대기', cls: 'bg-warning-50 text-warning-700' },
           rejected: { text: '반려', cls: 'bg-red-50 text-red-600' },
+          cancel_requested: { text: '취소요청', cls: 'bg-warning-50 text-warning-700' },
+          cancelled: { text: '취소 완료', cls: 'bg-dark-100 text-dark-600' },
         }
 
         return (
