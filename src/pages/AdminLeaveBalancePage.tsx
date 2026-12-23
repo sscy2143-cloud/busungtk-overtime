@@ -4,6 +4,7 @@ import { supabase } from '../lib/supabase'
 import { useAuth } from '../contexts/AuthContext'
 import { useNavigate } from 'react-router-dom'
 import { LEAVE_TYPE_LABEL } from '../types'
+import { isDeductFree } from '../utils/leave-substitute'
 import type { LeaveType } from '../types'
 
 interface EmployeeBalance {
@@ -495,9 +496,11 @@ export function AdminLeaveBalancePage() {
                         <p className="text-sm font-medium text-dark-800">
                           {r.start_date === r.end_date ? r.start_date : `${r.start_date} ~ ${r.end_date}`}
                         </p>
-                        <p className="text-xs text-dark-400 mt-0.5">{LEAVE_TYPE_LABEL[r.type as LeaveType]}</p>
+                        <p className="text-xs text-dark-400 mt-0.5">
+                          {LEAVE_TYPE_LABEL[r.type as LeaveType]}{isDeductFree(r.type) && ' · 연차에서 안 빠짐'}
+                        </p>
                       </div>
-                      <span className="text-sm font-semibold text-warning-600">{r.days}일</span>
+                      <span className={`text-sm font-semibold ${isDeductFree(r.type) ? 'text-dark-400' : 'text-warning-600'}`}>{r.days}일</span>
                     </div>
                   ))}
                 </div>
@@ -506,7 +509,7 @@ export function AdminLeaveBalancePage() {
             <div className="px-5 py-3 border-t border-dark-100 flex justify-between items-center">
               <span className="text-xs text-dark-400">총 사용</span>
               <span className="text-sm font-bold text-warning-600">
-                {leaveDetails.reduce((sum, r) => sum + r.days, 0)}일
+                {leaveDetails.reduce((sum, r) => sum + (isDeductFree(r.type) ? 0 : r.days), 0)}일
               </span>
             </div>
           </div>

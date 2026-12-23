@@ -6,7 +6,7 @@ import { LEAVE_TYPE_LABEL } from '../types'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../contexts/AuthContext'
 import { StatusBadge } from '../components/common/StatusBadge'
-import { splitBySubstitute, deductedParts, substituteLabel } from '../utils/leave-substitute'
+import { splitBySubstitute, deductedParts, substituteLabel, isDeductFree } from '../utils/leave-substitute'
 
 const STATUS_LABEL: Record<string, string> = {
   pending: '대기',
@@ -124,9 +124,9 @@ export function AdminLeavePage() {
         // 대체휴가 우선 차감: 승인 시점의 대체휴가 잔여만큼 먼저 빼고, 나머지는 연차에서 뺀다.
         // 나눈 결과를 신청서(substitute_days)에 남겨 취소·삭제 때 그대로 되돌린다.
         const subLeft = Number(bal.substitute_total ?? 0) - Number(bal.substitute_used ?? 0)
-        // '기타'(경조사 등)는 대체휴가를 쓰지 않는다 — 대기 중 수정으로 종류가 바뀐 경우 대비
-        const part = req.use_substitute && req.type !== 'special'
-          ? splitBySubstitute(Number(req.days), subLeft)
+        // '기타'(경조사 등)는 연차에서도 대체휴가에서도 빼지 않는다.
+        const part = isDeductFree(req.type) ? { substitute: 0, annual: 0 }
+          : req.use_substitute ? splitBySubstitute(Number(req.days), subLeft)
           : { substitute: 0, annual: Number(req.days) }
         if (req.use_substitute) {
           await supabase
@@ -938,7 +938,9 @@ export function AdminLeavePage() {
             </p>
             {deleteModal.status === 'approved' && (
               <p className="text-xs text-warning-600 bg-warning-50 rounded-lg px-3 py-2 mt-2">
-                승인된 건이므로 삭제 시 잔여 연차가 복원됩니다.
+                {isDeductFree(requests.find((r) => r.id === deleteModal.id)?.type)
+                  ? '기타 휴가는 연차에서 빠지지 않아, 삭제해도 잔여 연차는 그대로입니다.'
+                  : '승인된 건이므로 삭제 시 잔여 연차가 복원됩니다.'}
               </p>
             )}
             <div className="flex gap-2 mt-4">
@@ -977,7 +979,9 @@ export function AdminLeavePage() {
             </p>
             {req?.status === 'approved' && (
               <p className="text-xs text-warning-600 bg-warning-50 rounded-lg px-3 py-2 mt-2 mb-3">
-                승인된 휴가({req.days}일)의 취소를 승인하면 잔여 연차가 복원됩니다.
+                {isDeductFree(req.type)
+                  ? `기타 휴가(${req.days}일)는 연차에서 빠지지 않아, 취소해도 잔여 연차는 그대로입니다.`
+                  : `승인된 휴가(${req.days}일)의 취소를 승인하면 잔여 연차가 복원됩니다.`}
               </p>
             )}
             {req?.cancel_reason && (
