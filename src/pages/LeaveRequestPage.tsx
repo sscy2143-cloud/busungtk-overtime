@@ -6,6 +6,7 @@ import { LEAVE_TYPE_LABEL, REQUEST_STATUS_LABEL } from '../types'
 import { useAuth } from '../contexts/AuthContext'
 import { supabase } from '../lib/supabase'
 import { splitBySubstitute } from '../utils/leave-substitute'
+import { FAMILY_LEAVE_RULES, FAMILY_LEAVE_GROUPS, familyLeaveEnd } from '../utils/family-leave'
 import { overlappingLeaves, ACTIVE_STATUSES, type LeaveLikeReq } from '../utils/duplicate-request'
 import { getDateDetails, type DayDetail } from '../utils/leave-days'
 
@@ -13,20 +14,9 @@ type ActiveLeave = LeaveLikeReq & { days: number }
 const rangeOf = (r: { start_date: string; end_date: string }) =>
   r.start_date === r.end_date ? r.start_date : `${r.start_date} ~ ${r.end_date.slice(5)}`
 
-
 const LEAVE_TYPES: LeaveType[] = ['annual', 'half_am', 'half_pm', 'special']
 
 const HALF_DAY_TYPES: LeaveType[] = ['half_am', 'half_pm']
-
-const OTHER_SUBTYPES: { label: string; days: number }[] = [
-  { label: '본인/배우자의 조부모·외조부모·형제자매 사망', days: 2 },
-  { label: '본인/배우자의 부모·배우자 사망', days: 3 },
-  { label: '본인 결혼', days: 5 },
-  { label: '건강검진', days: 0.5 },
-  { label: '예비군/민방위 훈련', days: 1 },
-  { label: '배우자 출산', days: 3 },
-]
-
 
 export function LeaveRequestPage() {
   const navigate = useNavigate()
@@ -75,7 +65,7 @@ export function LeaveRequestPage() {
   }, [employee?.id])
 
   const [leaveType, setLeaveType] = useState<LeaveType>((searchParams.get('type') as LeaveType) || 'annual')
-  const [otherSubType, setOtherSubType] = useState(OTHER_SUBTYPES[0].label)
+  const [otherSubType, setOtherSubType] = useState(FAMILY_LEAVE_RULES[0].label)
   const [startDate, setStartDate] = useState('')
   const [endDate, setEndDate] = useState('')
   const [reason, setReason] = useState('')
@@ -84,23 +74,24 @@ export function LeaveRequestPage() {
 
   const isHalfDay = HALF_DAY_TYPES.includes(leaveType)
   const isOther = leaveType === 'special'
-  const otherSubInfo = OTHER_SUBTYPES.find((s) => s.label === otherSubType) ?? OTHER_SUBTYPES[0]
+  const otherSubInfo = FAMILY_LEAVE_RULES.find((s) => s.label === otherSubType) ?? FAMILY_LEAVE_RULES[0]
+  // 마지막 날: 반차는 하루, 기타 휴가는 정해진 일수만큼 근무일을 세어 자동으로, 연차는 고른 날짜
+  const lastDate = isHalfDay ? startDate
+    : isOther ? familyLeaveEnd(startDate, otherSubInfo.days)
+    : (endDate || startDate)
 
   const { calculatedDays, dateDetails } = useMemo(() => {
     if (isHalfDay) return { calculatedDays: 0.5, dateDetails: [] as DayDetail[] }
-    if (isOther) return { calculatedDays: otherSubInfo.days, dateDetails: [] as DayDetail[] }
-    if (!startDate) return { calculatedDays: 0, dateDetails: [] as DayDetail[] }
-    const end = endDate || startDate
-    const { count, details } = getDateDetails(startDate, end)
-    return { calculatedDays: count, dateDetails: details }
-  }, [isHalfDay, isOther, otherSubInfo, startDate, endDate])
+    const { count, details } = getDateDetails(startDate, lastDate)
+    return { calculatedDays: isOther ? otherSubInfo.days : count, dateDetails: details }
+  }, [isHalfDay, isOther, otherSubInfo, startDate, lastDate])
 
   // 대체휴가 우선 차감: 연차·반차는 대체휴가 잔여에서 먼저 빼고, 모자란 만큼만 연차에서 뺀다.
   // (실제 차감은 승인 시점의 잔여로 다시 나눈다 — 여기 값은 신청 화면 안내용 예상치)
   const substituteEligible = !isOther
   const planned = substituteEligible
     ? splitBySubstitute(calculatedDays, substituteRemaining)
-    : { substitute: 0, annual: calculatedDays }
+    : { substitute: 0, annual: 0 }
   const isOverLimit = !isOther && planned.annual > remainingDays
   const canSubmit = startDate && calculatedDays > 0 && !isOverLimit && (isOther || reason.trim().length > 0)
 
@@ -108,7 +99,7 @@ export function LeaveRequestPage() {
   const duplicates = overlappingLeaves(activeLeaves, {
     type: leaveType,
     start_date: startDate,
-    end_date: isHalfDay ? startDate : (endDate || startDate),
+    end_date: lastDate,
   })
   const duplicateNotice = duplicates.length > 0 && (
     <div role="alert" className="bg-warning-50 border border-warning-400 rounded-xl px-3 py-2 space-y-1">
@@ -146,7 +137,6 @@ export function LeaveRequestPage() {
     setSubmitting(true)
 
     const finalReason = isOther ? otherSubType + (reason.trim() ? ` / ${reason.trim()}` : '') : reason.trim()
-    const finalEnd = isHalfDay ? startDate : (endDate || startDate)
 
     // 대체휴가 잔여가 조금이라도 있으면 '대체휴가 우선' 신청으로 표시한다.
     // 승인 때 그 시점 잔여만큼만 대체휴가에서 빼고 나머지는 연차에서 뺀다 (AdminLeavePage).
@@ -156,7 +146,7 @@ export function LeaveRequestPage() {
       employee_id: employee?.id ?? '',
       type: leaveType,
       start_date: startDate,
-      end_date: finalEnd,
+      end_date: lastDate,
       days: calculatedDays,
       reason: finalReason,
       use_substitute: useSubstitute,
@@ -181,7 +171,7 @@ export function LeaveRequestPage() {
           employeeName: employee?.name ?? '직원',
           leaveType: isOther ? otherSubType : LEAVE_TYPE_LABEL[leaveType],
           startDate,
-          endDate: finalEnd,
+          endDate: lastDate,
           days: calculatedDays,
           reason: finalReason,
         }),
@@ -254,12 +244,19 @@ export function LeaveRequestPage() {
                 onChange={(e) => setOtherSubType(e.target.value)}
                 className={inputClass}
               >
-                {OTHER_SUBTYPES.map((s) => (
-                  <option key={s.label} value={s.label}>
-                    {s.label} ({s.days}일)
-                  </option>
+                {FAMILY_LEAVE_GROUPS.map((g) => (
+                  <optgroup key={g} label={g}>
+                    {FAMILY_LEAVE_RULES.filter((s) => s.group === g).map((s) => (
+                      <option key={s.label} value={s.label} disabled={s.days === 0}>
+                        {s.label} ({s.days === 0 ? '0일, 휴가 없음' : `${s.days}일`})
+                      </option>
+                    ))}
+                  </optgroup>
                 ))}
               </select>
+              <p className="text-xs text-primary-700 bg-primary-50 border border-primary-100 rounded-xl px-3 py-2 mt-2">
+                기타 휴가는 연차에서 빠지지 않습니다. 시작일을 고르면 주말·공휴일을 빼고 종료일이 정해집니다.
+              </p>
             </div>
           )}
         </div>
@@ -268,7 +265,24 @@ export function LeaveRequestPage() {
         <div data-tour="leave-date-select" className="bg-white rounded-2xl border border-dark-100 shadow-[0_1px_3px_rgba(0,0,0,0.04)] p-4 space-y-3">
           <p className="text-sm font-semibold text-dark-700">날짜 선택</p>
 
-          {(isHalfDay || isOther) ? (
+          {isOther ? (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs text-dark-400 mb-1 block">시작일</label>
+                <input
+                  type="date"
+                  value={startDate}
+                  onChange={(e) => setStartDate(e.target.value)}
+                  className={inputClass}
+                  required
+                />
+              </div>
+              <div>
+                <label className="text-xs text-dark-400 mb-1 block">종료일 (자동)</label>
+                <input type="date" value={lastDate} readOnly tabIndex={-1} className={`${inputClass.replace('bg-white', 'bg-dark-50')} pointer-events-none`} />
+              </div>
+            </div>
+          ) : isHalfDay ? (
             <div>
               <label className="text-xs text-dark-400 mb-1 block">시작일</label>
               <input
@@ -278,8 +292,7 @@ export function LeaveRequestPage() {
                 className={inputClass}
                 required
               />
-              {isHalfDay && <p className="text-xs text-dark-400 mt-1.5">반차는 0.5일 차감됩니다</p>}
-              {isOther && <p className="text-xs text-dark-400 mt-1.5">일수는 {otherSubInfo.days}일 자동 적용됩니다</p>}
+              <p className="text-xs text-dark-400 mt-1.5">반차는 0.5일 차감됩니다</p>
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-3">
@@ -371,7 +384,7 @@ export function LeaveRequestPage() {
             placeholder="연차 사유를 입력하세요"
             rows={3}
             className={`${inputClass} resize-none`}
-            required
+            required={!isOther}
           />
           <p className="text-xs text-dark-300 mt-1">{reason.length}자</p>
         </div>
@@ -414,10 +427,10 @@ export function LeaveRequestPage() {
                 <span className="text-xs text-dark-400">시작일</span>
                 <span className="text-sm font-semibold text-dark-800">{startDate}</span>
               </div>
-              {!isHalfDay && (endDate || startDate) && (
+              {!isHalfDay && lastDate && (
                 <div className="flex justify-between">
                   <span className="text-xs text-dark-400">종료일</span>
-                  <span className="text-sm font-semibold text-dark-800">{endDate || startDate}</span>
+                  <span className="text-sm font-semibold text-dark-800">{lastDate}</span>
                 </div>
               )}
               <div className="flex justify-between">

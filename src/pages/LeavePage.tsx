@@ -6,7 +6,8 @@ import type { LeaveRequest, LeaveType, SubstituteHistory } from '../types'
 import { LEAVE_TYPE_LABEL } from '../types'
 import { useAuth } from '../contexts/AuthContext'
 import { supabase } from '../lib/supabase'
-import { deductedParts, substituteLabel, pendingDeduction } from '../utils/leave-substitute'
+import { deductedParts, substituteLabel, pendingDeduction, isDeductFree } from '../utils/leave-substitute'
+import { familyLeaveOf, familyLeaveEnd } from '../utils/family-leave'
 import {
   applyFilter, matchStatus, sortRows, activeCount,
   DEFAULT_FILTER, SORT_LABEL, DEDUCT_LABEL,
@@ -116,11 +117,20 @@ export function LeavePage() {
     setEditModal({ open: true, id: req.id, type: req.type, start_date: req.start_date, end_date: req.end_date, reason: req.reason })
   }
 
+  // 기타 휴가는 일수가 정해져 있어(예전 목록 이름이면 신청한 일수 그대로) 종료일을 자동으로 맞춘다
+  const editOriginal = requests.find((r) => r.id === editModal.id)
+  const editFixedDays = editModal.type !== 'special' ? 0
+    : familyLeaveOf(editModal.reason)?.days ?? (editOriginal?.type === 'special' ? Number(editOriginal.days) : 0)
+  const editEndDate = editFixedDays > 0
+    ? familyLeaveEnd(editModal.start_date, editFixedDays)
+    : editModal.end_date
+
   async function handleEdit() {
-    const { id, type, start_date, end_date, reason } = editModal
+    const { id, type, start_date, reason } = editModal
+    const end_date = editEndDate
     const days = type.startsWith('half')
       ? 0.5
-      : calcBusinessDays(start_date, end_date || start_date)
+      : editFixedDays || calcBusinessDays(start_date, end_date || start_date)
     const { data, error } = await supabase
       .from('leave_requests')
       .update({ type, start_date, end_date, days, reason })
@@ -224,6 +234,7 @@ export function LeavePage() {
   const pendingDays = pendingReqs.reduce((s, r) => s + Number(r.days), 0)
   // 모두 승인되면 대체휴가/연차에서 각각 빠질 일수 (대체휴가 먼저)
   const { substitute: pendingSub, annual: pendingAnnual } = pendingDeduction(pendingReqs, substituteRemaining)
+  const pendingFree = Math.round((pendingDays - pendingSub - pendingAnnual) * 10) / 10 // 기타 휴가: 승인돼도 안 빠짐
   const afterPending = Math.round((remaining_days - pendingAnnual) * 10) / 10
   const afterPendingSub = Math.round((substituteRemaining - pendingSub) * 10) / 10
   function showPending() {
@@ -313,13 +324,21 @@ export function LeavePage() {
             </div>
           ))}
         </div>
-        {pendingReqs.length > 0 && (
+        {pendingReqs.length > 0 && pendingSub + pendingAnnual === 0 && (
+          <p className="text-[11px] text-dark-400 mt-3 text-center leading-relaxed">
+            승인 대기 {pendingDays}일은 기타 휴가라, 승인돼도 연차에서 빠지지 않습니다.
+          </p>
+        )}
+        {pendingSub + pendingAnnual > 0 && (
           <p className="text-[11px] text-dark-400 mt-3 text-center leading-relaxed">
             <span className="font-semibold text-warning-600">괄호 안 숫자</span>
             {' — '}승인 대기 {pendingDays}일이 승인되면{' '}
             {pendingSub > 0 && pendingAnnual > 0 && <>대체휴가 {pendingSub}일을 먼저 쓰고, 나머지 연차 {pendingAnnual}일이 차감됩니다.</>}
-            {pendingSub > 0 && pendingAnnual === 0 && <>모두 대체휴가에서 차감됩니다.</>}
+            {pendingSub > 0 && pendingAnnual === 0 && (pendingFree > 0
+              ? <>대체휴가 {pendingSub}일이 차감됩니다.</>
+              : <>모두 대체휴가에서 차감됩니다.</>)}
             {pendingSub === 0 && <>연차 {pendingAnnual}일이 차감됩니다.</>}
+            {pendingFree > 0 && <> 기타 휴가 {pendingFree}일은 빠지지 않습니다.</>}
           </p>
         )}
       </div>
@@ -827,10 +846,10 @@ export function LeavePage() {
                     className="w-full px-3 py-2 text-sm border border-dark-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary-400" />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-dark-600 mb-1">종료일</label>
-                  <input type="date" value={editModal.end_date}
+                  <label className="block text-xs font-medium text-dark-600 mb-1">종료일{editFixedDays > 0 && ` (자동, ${editFixedDays}일)`}</label>
+                  <input type="date" value={editEndDate} readOnly={editFixedDays > 0}
                     onChange={(e) => setEditModal((p) => ({ ...p, end_date: e.target.value }))}
-                    className="w-full px-3 py-2 text-sm border border-dark-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary-400" />
+                    className={`w-full px-3 py-2 text-sm border border-dark-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary-400 ${editFixedDays > 0 ? 'bg-dark-50 pointer-events-none' : ''}`} />
                 </div>
               </div>
               <div>
@@ -931,7 +950,7 @@ export function LeavePage() {
               <div className="grid grid-cols-3 gap-3">
                 {[
                   { label: '잔여 연차', value: historyYear === CURRENT_YEAR ? `${remaining_days}d` : '-', color: 'text-primary-600' },
-                  { label: '사용 연차', value: historyYear === CURRENT_YEAR ? `${used_days}d` : `${historyRequests.reduce((s, r) => s + r.days, 0)}d`, color: 'text-primary-600' },
+                  { label: '사용 연차', value: historyYear === CURRENT_YEAR ? `${used_days}d` : `${historyRequests.reduce((s, r) => s + (isDeductFree(r.type) ? 0 : r.days), 0)}d`, color: 'text-primary-600' },
                   { label: '총 연차', value: historyYear === CURRENT_YEAR ? `${total_days}d` : '-', color: 'text-dark-700' },
                 ].map(({ label, value, color }) => (
                   <div key={label} className="text-center bg-dark-50 rounded-xl py-3">
