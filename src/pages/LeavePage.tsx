@@ -16,32 +16,7 @@ import { PERIOD_LABEL, periodRange, rangeText, monthLabel } from '../utils/list-
 import {
   PeriodControl, SortSelect, AdvancedToggle, FilterRow, Segmented, MultiChips, ActiveChips, type ActiveChip,
 } from '../components/common/ListFilter'
-
-// 2026년 대한민국 공휴일 (대체공휴일 포함)
-const HOLIDAYS_2026: Record<string, boolean> = {
-  '2026-01-01': true, '2026-02-16': true, '2026-02-17': true, '2026-02-18': true,
-  '2026-03-01': true, '2026-03-02': true, '2026-05-01': true, '2026-05-05': true,
-  '2026-05-24': true, '2026-05-25': true, '2026-06-06': true, '2026-08-15': true,
-  '2026-08-17': true, '2026-09-24': true, '2026-09-25': true, '2026-09-26': true,
-  '2026-09-28': true, '2026-10-03': true, '2026-10-05': true, '2026-10-09': true,
-  '2026-12-25': true,
-}
-
-function calcBusinessDays(start: string, end: string): number {
-  if (!start || !end) return 0
-  const s = new Date(start)
-  const e = new Date(end)
-  if (s > e) return 0
-  let count = 0
-  const cur = new Date(s)
-  while (cur <= e) {
-    const day = cur.getDay()
-    const dateStr = cur.toISOString().slice(0, 10)
-    if (day !== 0 && day !== 6 && !HOLIDAYS_2026[dateStr]) count++
-    cur.setDate(cur.getDate() + 1)
-  }
-  return Math.max(count, 1)
-}
+import { calcBusinessDays } from '../utils/leave-days'
 
 const CURRENT_YEAR = new Date().getFullYear()
 const TODAY_LABEL = new Date().toLocaleDateString('ko-KR', { year: 'numeric', month: '2-digit', day: '2-digit' }).replace(/\. /g, '-').replace('.', '')

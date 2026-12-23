@@ -7,6 +7,7 @@ import { useAuth } from '../contexts/AuthContext'
 import { supabase } from '../lib/supabase'
 import { splitBySubstitute } from '../utils/leave-substitute'
 import { overlappingLeaves, ACTIVE_STATUSES, type LeaveLikeReq } from '../utils/duplicate-request'
+import { getDateDetails, type DayDetail } from '../utils/leave-days'
 
 type ActiveLeave = LeaveLikeReq & { days: number }
 const rangeOf = (r: { start_date: string; end_date: string }) =>
@@ -25,57 +26,6 @@ const OTHER_SUBTYPES: { label: string; days: number }[] = [
   { label: '예비군/민방위 훈련', days: 1 },
   { label: '배우자 출산', days: 3 },
 ]
-
-// 2026년 대한민국 공휴일 (대체공휴일 포함)
-const HOLIDAYS_2026: Record<string, string> = {
-  '2026-01-01': '신정',
-  '2026-02-16': '설날 연휴', '2026-02-17': '설날', '2026-02-18': '설날 연휴',
-  '2026-03-01': '삼일절', '2026-03-02': '대체공휴일(삼일절)',
-  '2026-05-01': '근로자의 날',
-  '2026-05-05': '어린이날',
-  '2026-05-24': '부처님오신날', '2026-05-25': '대체공휴일(석가탄신일)',
-  '2026-06-06': '현충일',
-  '2026-08-15': '광복절', '2026-08-17': '대체공휴일(광복절)',
-  '2026-09-24': '추석 연휴', '2026-09-25': '추석', '2026-09-26': '추석 연휴', '2026-09-28': '대체공휴일(추석)',
-  '2026-10-03': '개천절', '2026-10-05': '대체공휴일(개천절)',
-  '2026-10-09': '한글날',
-  '2026-12-25': '성탄절',
-}
-
-const DAY_NAMES = ['일', '월', '화', '수', '목', '금', '토']
-
-interface DayDetail {
-  date: string
-  dayName: string
-  excluded: boolean
-  reason?: string // '주말' | 공휴일 이름
-}
-
-function getDateDetails(start: string, end: string): { count: number; details: DayDetail[] } {
-  if (!start || !end) return { count: 0, details: [] }
-  const s = new Date(start)
-  const e = new Date(end)
-  if (s > e) return { count: 0, details: [] }
-  let count = 0
-  const details: DayDetail[] = []
-  const cur = new Date(s)
-  while (cur <= e) {
-    const day = cur.getDay()
-    const dateStr = cur.toISOString().slice(0, 10)
-    const isWeekend = day === 0 || day === 6
-    const holidayName = HOLIDAYS_2026[dateStr]
-    const excluded = isWeekend || !!holidayName
-    if (!excluded) count++
-    details.push({
-      date: dateStr.slice(5), // MM-DD
-      dayName: DAY_NAMES[day],
-      excluded,
-      reason: isWeekend ? '주말' : holidayName,
-    })
-    cur.setDate(cur.getDate() + 1)
-  }
-  return { count, details }
-}
 
 
 export function LeaveRequestPage() {

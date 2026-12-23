@@ -9,36 +9,14 @@
  * 휴일+야간: 8h 이내 2.0배, 8h 초과 2.5배
  */
 
-// ── 2026년 한국 공휴일 (대체공휴일 포함) ──────────────
-export const KOREAN_HOLIDAYS_2026: string[] = [
-  '2026-01-01', // 신정
-  '2026-02-16', // 설날 연휴
-  '2026-02-17', // 설날
-  '2026-02-18', // 설날 연휴
-  '2026-03-01', // 삼일절 (일)
-  '2026-03-02', // 삼일절 대체공휴일
-  '2026-05-05', // 어린이날
-  '2026-05-24', // 부처님오신날 (일)
-  '2026-05-25', // 부처님오신날 대체공휴일
-  '2026-06-06', // 현충일
-  '2026-08-15', // 광복절 (토)
-  '2026-08-17', // 광복절 대체공휴일
-  '2026-10-03', // 개천절 (추석 연휴 겹침)
-  '2026-10-04', // 추석 (일)
-  '2026-10-05', // 추석 연휴
-  '2026-10-06', // 추석/개천절 대체공휴일
-  '2026-10-09', // 한글날
-  '2026-12-25', // 크리스마스
-]
-
-const holidaySet = new Set(KOREAN_HOLIDAYS_2026)
+import { OVERTIME_HOLIDAYS } from './holidays'
 
 /** 해당 날짜가 휴일(토/일/공휴일)인지 판별 */
 export function isHolidayDate(dateStr: string): boolean {
   const d = new Date(dateStr + 'T00:00:00+09:00')
   const day = d.getDay()
   if (day === 0 || day === 6) return true // 토/일
-  return holidaySet.has(dateStr)
+  return !!OVERTIME_HOLIDAYS[dateStr]
 }
 
 /** 해당 날짜의 공휴일 이름 반환 (없으면 null) */
@@ -46,28 +24,8 @@ export function getHolidayName(dateStr: string): string | null {
   const d = new Date(dateStr + 'T00:00:00+09:00')
   const day = d.getDay()
 
-  const names: Record<string, string> = {
-    '2026-01-01': '신정',
-    '2026-02-16': '설날 연휴',
-    '2026-02-17': '설날',
-    '2026-02-18': '설날 연휴',
-    '2026-03-01': '삼일절',
-    '2026-03-02': '삼일절 대체공휴일',
-    '2026-05-05': '어린이날',
-    '2026-05-24': '부처님오신날',
-    '2026-05-25': '부처님오신날 대체공휴일',
-    '2026-06-06': '현충일',
-    '2026-08-15': '광복절',
-    '2026-08-17': '광복절 대체공휴일',
-    '2026-10-03': '개천절',
-    '2026-10-04': '추석',
-    '2026-10-05': '추석 연휴',
-    '2026-10-06': '대체공휴일',
-    '2026-10-09': '한글날',
-    '2026-12-25': '크리스마스',
-  }
-
-  if (names[dateStr]) return names[dateStr]
+  const name = OVERTIME_HOLIDAYS[dateStr]
+  if (name) return name
   if (day === 0) return '일요일'
   if (day === 6) return '토요일'
   return null
