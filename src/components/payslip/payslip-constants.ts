@@ -27,6 +27,22 @@ export function countBusinessDays(startStr: string, endStr: string): number {
   return count
 }
 
+/**
+ * 이 기간(보통 한 달)에 들어가는 휴가 일수.
+ * 달을 걸친 휴가는 날짜대로 나눠 세고, 나눈 값을 모두 더해도 신청한 일수를 넘지 않게 한다.
+ */
+export function leaveDaysWithin(leaves: { start_date: string; end_date: string; days: number }[], start: string, end: string): number {
+  const dayBefore = new Date(`${start}T00:00:00Z`)
+  dayBefore.setUTCDate(dayBefore.getUTCDate() - 1)
+  const prevEnd = dayBefore.toISOString().slice(0, 10)
+  return leaves.reduce((sum, l) => {
+    const days = Number(l.days) || 0
+    if (l.start_date >= start && l.end_date <= end) return sum + days
+    const usedUntil = (last: string) => Math.min(countBusinessDays(l.start_date, last), days)
+    return sum + usedUntil(l.end_date < end ? l.end_date : end) - usedUntil(prevEnd)
+  }, 0)
+}
+
 export function formatHours(n: number): string {
   return Number.isInteger(n) ? String(n) : n.toFixed(1)
 }

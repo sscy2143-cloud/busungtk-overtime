@@ -3,7 +3,7 @@ import { Plus, Trash2, Save, AlertTriangle, X, ChevronUp, ChevronDown } from 'lu
 import { supabase } from '../../lib/supabase'
 import { useAuth } from '../../contexts/AuthContext'
 import { calculateOvertimeBreakdown } from '../../utils/overtime-calc'
-import { monthRange, countBusinessDays, formatHours } from './payslip-constants'
+import { monthRange, countBusinessDays, leaveDaysWithin, formatHours } from './payslip-constants'
 import type { InsuranceRow } from '../../utils/insurance-csv'
 import { applyIncomeTax, calcIncomeTax, compareIncomeTax, findStaleTaxBasis, isBonusLabel } from '../../utils/payroll-deductions'
 import { PayslipView, Watermark, type PayslipLineItem } from './PayslipView'
@@ -451,7 +451,7 @@ export function PayslipGeneratorPanel({ employees, period, onSaved, empId: contr
         supabase.from('overtime_requests').select('*').eq('employee_id', empId).eq('status', 'approved').gte('date', start).lte('date', end).returns<OvertimeRequestRow[]>(),
         supabase.from('substitute_history').select('related_request_id').not('related_request_id', 'is', null).returns<{ related_request_id: string | null }[]>(),
         supabase.from('employee_payroll_info').select('dependents_count, base_salary, birth_date').eq('employee_id', empId).maybeSingle<{ dependents_count: number; base_salary: number; birth_date: string | null }>(),
-        supabase.from('leave_requests').select('days').eq('employee_id', empId).eq('status', 'approved').gte('start_date', start).lte('end_date', end).returns<{ days: number }[]>(),
+        supabase.from('leave_requests').select('start_date, end_date, days').eq('employee_id', empId).eq('status', 'approved').lte('start_date', end).gte('end_date', start).returns<{ start_date: string; end_date: string; days: number }[]>(),
         // 상세 팝업 참고용 — 아직 최종 승인 전인 신청(집계에는 넣지 않음)
         supabase.from('overtime_requests').select('*').eq('employee_id', empId).in('status', ['pending', 'manager_approved']).gte('date', start).lte('date', end).returns<OvertimeRequestRow[]>(),
       ])
@@ -551,7 +551,7 @@ export function PayslipGeneratorPanel({ employees, period, onSaved, empId: contr
       // 근태 데이터가 없어 정확한 출퇴근 기록은 없지만, 소정근로일(평일·공휴일 제외)에서
       // 승인된 휴가일수를 뺀 값으로 기본값을 채워줌 (필요시 직접 수정 가능)
       const businessDays = countBusinessDays(start, end)
-      const leaveDays = (leaves ?? []).reduce((s, l) => s + (l.days || 0), 0)
+      const leaveDays = leaveDaysWithin(leaves ?? [], start, end)
       const defaultWorkDays = Math.max(0, businessDays - leaveDays)
       const defaultBaseHours = defaultWorkDays * 8
       setTotalWorkDaysText(`${defaultWorkDays}일`)

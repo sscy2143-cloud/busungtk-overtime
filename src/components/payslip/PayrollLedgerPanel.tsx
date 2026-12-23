@@ -9,7 +9,7 @@ import { exportPayrollLedgerToExcel } from '../../utils/payroll-ledger-excel'
 import { ledgerEmployees } from '../../utils/payroll-ledger-employees'
 import { exportPayslipToExcel } from '../../utils/payslip-excel'
 import { exportPayslipToPdf, exportPayslipToImage } from '../../utils/payslip-image'
-import { DEFAULT_CALC_FORMULAS, monthRange, countBusinessDays } from './payslip-constants'
+import { DEFAULT_CALC_FORMULAS, monthRange, countBusinessDays, leaveDaysWithin } from './payslip-constants'
 
 export interface LedgerEmployee extends GeneratorEmployee {
   employee_type: 'office' | 'field'
@@ -392,12 +392,12 @@ export function PayrollLedgerPanel({ employees, onSaved }: PayrollLedgerPanelPro
           .returns<{ related_request_id: string | null }[]>(),
         supabase
           .from('leave_requests')
-          .select('employee_id, days')
+          .select('employee_id, start_date, end_date, days')
           .in('employee_id', ids)
           .eq('status', 'approved')
-          .gte('start_date', monthStart)
-          .lte('end_date', monthEnd)
-          .returns<{ employee_id: string; days: number }[]>(),
+          .lte('start_date', monthEnd)
+          .gte('end_date', monthStart)
+          .returns<{ employee_id: string; start_date: string; end_date: string; days: number }[]>(),
       ])
       // 미리보기(PayslipGeneratorPanel)와 동일하게: 대체휴무로 처리된 야근은 제외하고 직원별로 집계
       const compLeaveIds = new Set((compLeave ?? []).map(r => r.related_request_id))
@@ -413,7 +413,7 @@ export function PayrollLedgerPanel({ employees, onSaved }: PayrollLedgerPanelPro
       }
       const leaveDaysByEmp = new Map<string, number>()
       for (const l of leaves ?? []) {
-        leaveDaysByEmp.set(l.employee_id, (leaveDaysByEmp.get(l.employee_id) ?? 0) + (l.days || 0))
+        leaveDaysByEmp.set(l.employee_id, (leaveDaysByEmp.get(l.employee_id) ?? 0) + leaveDaysWithin([l], monthStart, monthEnd))
       }
       const businessDays = countBusinessDays(monthStart, monthEnd)
       const slipByEmpId = new Map((slips ?? []).map(s => [s.employee_id, s]))
