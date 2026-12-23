@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, Suspense } from 'react'
 import { Outlet } from 'react-router-dom'
 import { Header } from './Header'
 import { Sidebar } from './Sidebar'
@@ -25,7 +25,15 @@ export function AppLayout() {
       {/* 메인 콘텐츠 */}
       <main className={`pt-14 md:pt-0 pb-16 md:pb-0 transition-[margin] duration-200 ${collapsed ? 'md:ml-0' : 'md:ml-64'}`}>
         <div className="max-w-7xl mx-auto px-2 py-6">
-          <Outlet />
+          <Suspense
+            fallback={
+              <div className="flex justify-center py-20" role="status" aria-label="화면을 불러오는 중">
+                <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-600" />
+              </div>
+            }
+          >
+            <Outlet />
+          </Suspense>
         </div>
       </main>
 

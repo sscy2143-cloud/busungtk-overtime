@@ -8,7 +8,15 @@
     <title>부성TK 근태관리</title>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <!-- 앱을 받는 동안 흰 화면 대신 보이는 표시. 앱이 뜨면 자동으로 바뀐다 -->
+      <style>
+        .boot{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;height:100vh;background:#f5f5f7;color:#6e6e7a;font:14px sans-serif}
+        .boot i{width:32px;height:32px;border:3px solid #ffd0b5;border-top-color:#ff6b2c;border-radius:50%;animation:boot 1s linear infinite}
+        @keyframes boot{to{transform:rotate(360deg)}}
+      </style>
+      <div class="boot" role="status"><i></i>근태관리를 불러오는 중입니다</div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

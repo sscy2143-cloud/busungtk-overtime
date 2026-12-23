@@ -17,6 +17,8 @@ export default defineConfig({
       injectRegister: false,
       workbox: {
         cleanupOutdatedCaches: true,
+        // 엑셀·PDF·아이폰 사진 변환 도구는 크고 가끔만 쓰므로 미리 받지 않는다 (쓸 때 받음)
+        globIgnores: ['**/node_modules/**/*', '**/{heic2any,exceljs,jspdf,html2canvas}*.js'],
       },
       manifest: {
         name: '부성TK 근태관리',

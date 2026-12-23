@@ -81,14 +81,47 @@ export function DashboardPage() {
       sunday.setDate(monday.getDate() + 6)
       const weekStart = monday.toISOString().split('T')[0]
       const weekEnd = sunday.toISOString().split('T')[0]
-
-      const { data: weekOt } = await supabase
-        .from('overtime_requests')
-        .select('planned_start, planned_end')
-        .eq('employee_id', employee!.id)
-        .eq('status', 'approved')
-        .gte('date', weekStart)
-        .lte('date', weekEnd)
+      const currentYear = now.getFullYear()
+      // 서로 기다릴 필요가 없는 조회라 한꺼번에 보낸다 (차례로 보내면 첫 화면이 그만큼 늦게 채워짐)
+      const [{ data: weekOt }, { data: recentOt }, { data: recentLeave }, { data: bal }, { data: noticeData }, { data: unconfirmed }] = await Promise.all([
+        supabase
+          .from('overtime_requests')
+          .select('planned_start, planned_end')
+          .eq('employee_id', employee!.id)
+          .eq('status', 'approved')
+          .gte('date', weekStart)
+          .lte('date', weekEnd),
+        supabase
+          .from('overtime_requests')
+          .select('id, type, date, status, created_at')
+          .eq('employee_id', employee!.id)
+          .order('created_at', { ascending: false })
+          .limit(10),
+        supabase
+          .from('leave_requests')
+          .select('id, type, start_date, status, created_at')
+          .eq('employee_id', employee!.id)
+          .order('created_at', { ascending: false })
+          .limit(10),
+        supabase
+          .from('leave_balances')
+          .select('total_days, used_days, remaining_days')
+          .eq('employee_id', employee!.id)
+          .eq('year', currentYear)
+          .maybeSingle(),
+        supabase
+          .from('notices')
+          .select('id, title, category, created_at')
+          .eq('is_active', true)
+          .order('created_at', { ascending: false })
+          .limit(50),
+        supabase
+          .from('expenses')
+          .select('id, amount, paid_at')
+          .eq('employee_id', employee!.id)
+          .not('paid_at', 'is', null)
+          .is('employee_confirmed_at', null),
+      ])
 
       if (weekOt) {
         let totalHours = 0
@@ -102,35 +135,12 @@ export function DashboardPage() {
         setWeeklyHours(totalHours)
       }
 
-      const [{ data: recentOt }, { data: recentLeave }] = await Promise.all([
-        supabase
-          .from('overtime_requests')
-          .select('id, type, date, status, created_at')
-          .eq('employee_id', employee!.id)
-          .order('created_at', { ascending: false })
-          .limit(10),
-        supabase
-          .from('leave_requests')
-          .select('id, type, start_date, status, created_at')
-          .eq('employee_id', employee!.id)
-          .order('created_at', { ascending: false })
-          .limit(10),
-      ])
-
       const combined = [
         ...(recentOt ?? []).map((r) => ({ id: r.id, kind: 'overtime' as const, type: r.type as OvertimeType, date: r.date, status: r.status as RequestStatus, created_at: r.created_at })),
         ...(recentLeave ?? []).map((r) => ({ id: r.id, kind: 'leave' as const, type: r.type as LeaveType, date: r.start_date, status: r.status as RequestStatus, created_at: r.created_at })),
       ]
       combined.sort((a, b) => b.created_at.localeCompare(a.created_at))
       setRecentRequests(combined.slice(0, 5))
-
-      const currentYear = new Date().getFullYear()
-      const { data: bal } = await supabase
-        .from('leave_balances')
-        .select('total_days, used_days, remaining_days')
-        .eq('employee_id', employee!.id)
-        .eq('year', currentYear)
-        .maybeSingle()
 
       if (bal) {
         setLeave({ total: bal.total_days, used: bal.used_days, remaining: bal.remaining_days })
@@ -140,20 +150,8 @@ export function DashboardPage() {
       // 화면에서 감추는 것만으로는 부족하다 — 응답이 오면 네트워크 탭에 남는다.
       // 그래서 요청 자체를 보내지 않는다. 서버(RLS) 쪽 차단은 별도 범위다.
 
-      const { data: noticeData } = await supabase
-        .from('notices')
-        .select('id, title, category, created_at')
-        .eq('is_active', true)
-        .order('created_at', { ascending: false })
-        .limit(50)
       if (noticeData) setNotices(noticeData)
 
-      const { data: unconfirmed } = await supabase
-        .from('expenses')
-        .select('id, amount, paid_at')
-        .eq('employee_id', employee!.id)
-        .not('paid_at', 'is', null)
-        .is('employee_confirmed_at', null)
       if (unconfirmed && unconfirmed.length > 0) {
         setUnconfirmedExpenses(unconfirmed)
         setShowConfirmAlert(true)
